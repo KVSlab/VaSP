@@ -19,7 +19,6 @@ import matplotlib.pyplot as plt
 from scipy.signal import butter, filtfilt, spectrogram, periodogram
 from scipy.interpolate import RectBivariateSpline
 from scipy.io import wavfile
-from tqdm import tqdm
 
 from vasp.postprocessing.postprocessing_h5py.chroma_filters import normalize, chroma_filterbank
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
@@ -421,19 +420,8 @@ def get_psd(dfNearest: pd.DataFrame, fsamp: float, scaling: str = "density") -> 
     Returns:
         tuple: A tuple containing the mean PSD matrix and the corresponding frequency values.
     """
-    if dfNearest.shape[0] > 1:
-        Pxx_matrix = np.zeros_like(periodogram(dfNearest.iloc[0], fs=fsamp, window='blackmanharris')[1])
-
-        for each in tqdm(range(dfNearest.shape[0]), desc="--- Calculating PSD", unit="row"):
-            row = dfNearest.iloc[each]
-            f, Pxx = periodogram(row, fs=fsamp, window='blackmanharris', scaling=scaling)
-            Pxx_matrix += Pxx
-
-        Pxx_mean = Pxx_matrix / dfNearest.shape[0]
-    else:
-        f, Pxx_mean = periodogram(dfNearest.iloc[0], fs=fsamp, window='blackmanharris')
-
-    return Pxx_mean, f
+    f, Pxx = periodogram(dfNearest.to_numpy(), fs=fsamp, window='blackmanharris', scaling=scaling, axis=-1)
+    return Pxx.mean(axis=0), f
 
 
 def get_spectrogram(dfNearest: pd.DataFrame, fsamp: float, nWindow: int, overlapFrac: float, window: str,
@@ -460,22 +448,9 @@ def get_spectrogram(dfNearest: pd.DataFrame, fsamp: float, nWindow: int, overlap
     """
     NFFT = shift_bit_length(int(dfNearest.shape[1] / nWindow))
 
-    if dfNearest.shape[0] > 1:
-        Pxx_matrix = None  # Initialize Pxx_matrix
-        for each in tqdm(range(dfNearest.shape[0]), desc="--- Calculating spectrogram", unit="row"):
-            row = dfNearest.iloc[each]
-            freqs, bins, Pxx = spectrogram(row, fs=fsamp, nperseg=NFFT, noverlap=int(overlapFrac * NFFT),
-                                           nfft=2 * NFFT, window=window, scaling=scaling)
-            if Pxx_matrix is None:
-                Pxx_matrix = Pxx
-            else:
-                Pxx_matrix = Pxx_matrix + Pxx
-    else:
-        freqs, bins, Pxx_matrix = spectrogram(dfNearest.iloc[0], fs=fsamp, nperseg=NFFT,
-                                              noverlap=int(overlapFrac * NFFT), nfft=2 * NFFT,
-                                              window=window, scaling=scaling)
-
-    Pxx_mean = Pxx_matrix / dfNearest.shape[0] if dfNearest.shape[0] > 1 else Pxx_matrix
+    freqs, bins, Pxx = spectrogram(dfNearest.to_numpy(), fs=fsamp, nperseg=NFFT, noverlap=int(overlapFrac * NFFT),
+                                   nfft=2 * NFFT, window=window, scaling=scaling, axis=-1)
+    Pxx_mean = Pxx.mean(axis=0)
 
     if interpolate:
         interp_spline = RectBivariateSpline(freqs, bins, Pxx_mean, kx=3, ky=3)
@@ -589,13 +564,8 @@ def filter_time_data(df: pd.DataFrame, fs: float, lowcut: float = 25.0, highcut:
     Author:
         Daniel Macdonald
     """
-    df_filtered = df.copy()
-
-    for row in tqdm(range(df.shape[0]), desc="--- Filtering rows", unit="row"):
-        df_filtered.iloc[row] = butter_bandpass_filter(df.iloc[row], lowcut=lowcut, highcut=highcut, fs=fs,
-                                                       order=order, btype=btype)
-
-    return df_filtered
+    b, a = butter_bandpass(lowcut, highcut, fs, order=order, btype=btype)
+    return pd.DataFrame(filtfilt(b, a, df.to_numpy(), axis=-1), index=df.index, columns=df.columns)
 
 
 def compute_average_spectrogram(df: pd.DataFrame, fs: float, nWindow: int, overlapFrac: float, window: str,

@@ -12,13 +12,15 @@ from typing import Any
 import h5py
 import matplotlib
 import numpy as np
+import pandas as pd
 import pytest
 
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
     create_xdmf_file
 from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum
-from vasp.postprocessing.postprocessing_h5py.spectrograms import find_points_in_sphere, read_spectrogram_data
+from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass, filter_time_data, \
+    find_points_in_sphere, get_psd, get_spectrogram, read_spectrogram_data, shift_bit_length
 
 matplotlib.use("Agg")
 
@@ -158,3 +160,30 @@ def test_spectrograms_cache_only_the_sampling_region(legacy_run, tmp_path):
     _, df, *_ = _sample(legacy_run, fsi_region=[0.0, 0.0, 0.0, 0.0005])
     np.testing.assert_array_equal(df.to_numpy(), np.load(full / "v_x.npz")["component"][df.index])
     assert len(np.load(cache)["ids"]) > len(region)
+
+
+def test_spectra_of_all_rows_at_once_match_row_by_row():
+    """get_psd, get_spectrogram and filter_time_data treat the rows at once, as the row-by-row loops did."""
+    from scipy.signal import filtfilt, periodogram, spectrogram
+
+    df = pd.DataFrame(np.random.default_rng(0).standard_normal((7, 300)))
+    fs = 1000.0
+    for scaling in ["density", "spectrum"]:
+        psd, f = get_psd(df, fs, scaling=scaling)
+        rows = [periodogram(row, fs=fs, window="blackmanharris", scaling=scaling) for row in df.to_numpy()]
+        np.testing.assert_allclose(f, rows[0][0])
+        np.testing.assert_allclose(psd, np.mean([p for _, p in rows], axis=0), rtol=1e-12)
+    # One row: with the scaling asked for
+    np.testing.assert_allclose(get_psd(df.iloc[:1], fs, scaling="spectrum")[0],
+                               periodogram(df.iloc[0], fs=fs, window="blackmanharris", scaling="spectrum")[1])
+
+    Pxx, freqs, bins = get_spectrogram(df, fs, 3, 0.75, "blackmanharris", 0.0, 0.3)
+    nfft = shift_bit_length(300 // 3)
+    rows = [spectrogram(row, fs=fs, nperseg=nfft, noverlap=int(0.75 * nfft), nfft=2 * nfft, window="blackmanharris",
+                        scaling="spectrum") for row in df.to_numpy()]
+    np.testing.assert_allclose(Pxx, np.mean([p for _, _, p in rows], axis=0), rtol=1e-12)
+
+    filtered = filter_time_data(df, fs)
+    b, a = butter_bandpass(25.0, 15000.0, fs, order=6, btype="highpass")
+    np.testing.assert_allclose(filtered.to_numpy(), [filtfilt(b, a, row) for row in df.to_numpy()], rtol=1e-12)
+    assert filtered.index.equals(df.index)
