@@ -334,7 +334,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
         if id_comp == 0:
             df_selected_components = df.copy()
         else:  # if "all" components selected
-            df_selected_components = df_selected_components._append(df)
+            df_selected_components = pd.concat([df_selected_components, df])
 
     return quantity_component_name, df_selected_components, case_name, image_folder, visualization_hi_pass_folder
 
