@@ -4,17 +4,22 @@
 mesh with sine waves of known frequency as velocity, displacement and pressure."""
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
 import h5py
+import matplotlib
 import numpy as np
 import pytest
 
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
     create_xdmf_file
+from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum
 from vasp.postprocessing.postprocessing_h5py.spectrograms import find_points_in_sphere, read_spectrogram_data
+
+matplotlib.use("Agg")
 
 MESH = Path(__file__).parent / "test_data" / "cylinder" / "cylinder.h5"
 DT = 0.001
@@ -110,3 +115,23 @@ def test_random_sampling_is_seeded_and_without_replacement(legacy_run):
     # More samples than nodes: every node once
     every = _sample(legacy_run, n_samples=10 * len(region))[1].index.to_numpy()
     np.testing.assert_array_equal(np.sort(every), region)
+
+
+def _run_tool(monkeypatch, main, folder: Path, *options: str) -> None:
+    pytest.importorskip("configargparse")
+    monkeypatch.setattr(sys, "argv", ["tool", "--folder", str(folder), "--start-time", "0", "--end-time", "0.25",
+                                      "--fsi-region", "0", "0", "0", "0.0004", "--n-samples", "20", *options])
+    main()
+
+
+def test_create_spectrum_peaks_at_the_frequency(legacy_run, monkeypatch):
+    _run_tool(monkeypatch, create_spectrum.main, legacy_run, "-q", "v")
+    csv = legacy_run / "Spectrograms" / f"v_all_n_samples_20_psd_no_filter_{legacy_run.parent.name}.csv"
+    freqs, log_psd = np.loadtxt(csv, delimiter=",").T
+    assert abs(freqs[np.argmax(log_psd)] - FREQUENCY["v"]) <= freqs[1]
+
+
+def test_create_spectrograms_chromagrams(legacy_run, monkeypatch):
+    _run_tool(monkeypatch, create_spectrograms_chromagrams.main, legacy_run, "-q", "d", "--fsi-region", "0", "0", "0",
+              "0.001")
+    assert len(list((legacy_run / "Spectrograms").glob("d_all_n_samples_20_*spectrogram.csv"))) == 1
