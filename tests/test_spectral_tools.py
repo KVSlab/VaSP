@@ -86,16 +86,15 @@ def test_transformed_matrix_has_a_column_per_step(legacy_run, tmp_path, stride):
 
 
 def test_transformed_matrix_raises_instead_of_caching_zeros(legacy_run, tmp_path):
-    """A failure while reading the steps (here a mesh with fewer nodes than the data) propagates, and nothing is
-    cached."""
-    small_mesh = tmp_path / "small_mesh.h5"
-    with h5py.File(legacy_run / "Mesh" / "mesh.h5") as f, h5py.File(small_mesh, "w") as g:
-        keep = np.all(f["domains/topology"][:] < 300, axis=1)
-        g["domains/topology"] = f["domains/topology"][:][keep]
-        g["domains/values"] = f["domains/values"][:][keep]
+    """A failure while reading the steps (here a truncated step) propagates, and nothing is cached."""
+    with h5py.File(legacy_run / "Visualization" / "velocity.h5", "r+") as f:
+        truncated = f["VisualisationVector/5"][:100]
+        del f["VisualisationVector/5"]
+        f["VisualisationVector/5"] = truncated
     output = tmp_path / "npz"
-    with pytest.raises(ValueError):
-        create_transformed_matrix(legacy_run / "Visualization", output, small_mesh, "case", 0.0, 0.1, "v", 1, 2)
+    with pytest.raises(IndexError):
+        create_transformed_matrix(legacy_run / "Visualization", output, legacy_run / "Mesh" / "mesh.h5", "case", 0.0,
+                                  0.1, "v", 1, 2)
     assert not list(output.glob("*.npz"))
 
 
@@ -139,3 +138,23 @@ def test_create_spectrograms_chromagrams(legacy_run, monkeypatch):
     _run_tool(monkeypatch, create_spectrograms_chromagrams.main, legacy_run, "-q", "d", "--fsi-region", "0", "0", "0",
               "0.001")
     assert len(list((legacy_run / "Spectrograms").glob("d_all_n_samples_20_*spectrogram.csv"))) == 1
+
+
+def test_spectrograms_cache_only_the_sampling_region(legacy_run, tmp_path):
+    """The spectral tools cache the region's rows, in a folder of their own, and read the samples' rows from it."""
+    full = tmp_path / "full"
+    create_transformed_matrix(legacy_run / "Visualization", full, legacy_run / "Mesh" / "mesh.h5", "case", 0.0, 0.1,
+                              "v", 1, 2)
+    _, df, *_ = _sample(legacy_run)
+    np.testing.assert_array_equal(df.to_numpy(), np.load(full / "v_x.npz")["component"][df.index])
+    assert not (legacy_run / "npz_0.0s_to_0.1s_stride_1_save_deg_1").exists()  # what vasp-create-hi-pass-viz reads
+    cache = legacy_run / "npz_0.0s_to_0.1s_stride_1_save_deg_1_region" / "v_x.npz"
+    fluid_ids, _, _ = get_domain_ids(legacy_run / "Mesh" / "mesh.h5", 1, 2)
+    region = np.intersect1d(fluid_ids, find_points_in_sphere(np.zeros(3), 0.0004, _coords(legacy_run)))
+    np.testing.assert_array_equal(np.load(cache)["ids"], region)
+    assert np.load(cache)["component"].shape[0] == len(region)
+
+    # Another region makes the cache again
+    _, df, *_ = _sample(legacy_run, fsi_region=[0.0, 0.0, 0.0, 0.0005])
+    np.testing.assert_array_equal(df.to_numpy(), np.load(full / "v_x.npz")["component"][df.index])
+    assert len(np.load(cache)["ids"]) > len(region)

@@ -196,3 +196,5 @@ In the following, we will give an overview and explanations for each scripts.
    vasp-create-spectrograms-chromagrams --folder /path/to/your/result -q d --start-time 0.951 --end-time 1.902
    ```
    With `--sampling-method RandomPoint` (the default), `--n-samples` nodes (default 1000) are drawn from the region without replacement, with the random generator seeded by `--seed` (default 0): runs with the same options sample the same nodes, so a spectrum and a spectrogram made separately describe the same points. If the region has fewer nodes, all of them are used.
+
+   The first run reads the quantity at every step and caches the node × step matrix of the sampling region in `npz_<start>s_to_<end>s_stride_<stride>_save_deg_<save_deg>_region/` (uncompressed `.npz` files, one per component, with the node IDs of the rows in `ids`). Later runs with the same region read the samples from the cache, whatever `--n-samples` and `--seed`; another region makes the cache again. `vasp-create-hi-pass-viz` needs every node, and caches its matrix in the same folder name without `_region`.

@@ -151,11 +151,40 @@ def read_npz_files(filepath: Union[str, Path]) -> pd.DataFrame:
     return df
 
 
+def cache_has_ids(filepath: Union[str, Path], ids: np.ndarray) -> bool:
+    """Whether the npz file ``filepath`` exists and holds the matrix rows of exactly the nodes ``ids``."""
+    if not Path(filepath).exists():
+        return False
+    with np.load(filepath) as data:
+        return "ids" in data.files and np.array_equal(data["ids"], ids)
+
+
+def read_npz_rows(filepath: Union[str, Path], node_ids: np.ndarray) -> pd.DataFrame:
+    """
+    Read the rows of the nodes ``node_ids`` from an npz file written by :py:func:`create_transformed_matrix`.
+
+    Args:
+        filepath (str or Path): Path to the npz file.
+        node_ids (np.ndarray): Node IDs to read, which the file's ``ids`` must contain.
+
+    Returns:
+        pd.DataFrame: One row per node, indexed by node ID.
+    """
+    logging.info(f'--- Reading data from: {filepath}')
+    with np.load(filepath) as data:
+        ids = data["ids"]
+        rows = np.searchsorted(ids, node_ids)
+        if np.any(rows >= len(ids)) or np.any(ids[np.minimum(rows, len(ids) - 1)] != node_ids):
+            raise ValueError(f"{filepath} lacks some of the requested nodes")
+        df = pd.DataFrame(data["component"][rows], index=pd.Index(node_ids, name="Ids"))
+    return df
+
+
 def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union[str, Path],
                               mesh_path: Union[str, Path], case_name: str, start_t: float, end_t: float, quantity: str,
                               fluid_domain_id: Union[int, list[int]], solid_domain_id: Union[int, list[int]],
-                              stride: int = 1) -> Tuple[float, Optional[dict[str, np.ndarray]],
-                                                        Optional[dict[str, np.ndarray]]]:
+                              stride: int = 1, ids: Optional[np.ndarray] = None
+                              ) -> Tuple[float, Optional[dict[str, np.ndarray]], Optional[dict[str, np.ndarray]]]:
     """
     Create a transformed matrix from simulation data.
 
@@ -170,6 +199,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         fluid_domain_id (int or list): ID of the fluid domain
         solid_domain_id (int or list): ID of the solid domain
         stride (int): Stride for selecting timesteps.
+        ids (np.ndarray, optional): Sorted node IDs to make the matrix for (one row each), e.g. a sampling region.
+            Default is every node. Stored as ``ids`` in the npz files, except for stress and strain.
 
     Returns:
         Tuple[float, dict[str, np.ndarray], dict[str, np.ndarray]]:
@@ -191,9 +222,10 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
 
     # Get node ID's from input mesh. If save_deg=2, you can supply the original mesh to get the data for the
     # corner nodes, or supply a refined mesh to get the data for all nodes (very computationally intensive)
-    if quantity in {"d", "v", "p"}:
-        _, _, all_ids = get_domain_ids(Path(mesh_path), fluid_domain_id, solid_domain_id)
-        ids = all_ids
+    if ids is not None and quantity in {"stress", "strain"}:
+        raise ValueError("A matrix for some nodes only is not supported for stress and strain")
+    if ids is None and quantity in {"d", "v", "p"}:
+        _, _, ids = get_domain_ids(Path(mesh_path), fluid_domain_id, solid_domain_id)
 
     # Get name of xdmf file
     xdmf_files = {
@@ -265,8 +297,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     format_string = quantity_to_array.get(quantity, 'VisualisationVector/{}')
     array_name = format_string.format(0)
 
-    if quantity in {"wss", "stress", "strain"}:
-        ids = np.arange(len(vector_data[array_name][:]))
+    if ids is None:
+        ids = np.arange(vector_data[array_name].shape[0])
 
     vector_array = vector_data[array_name][:, :]
     if quantity in {"stress", "strain"}:
@@ -299,7 +331,7 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         raise ValueError(f"No timesteps of {xdmf_path} between {start_t} and {end_t}")
 
     # Get shape of output data
-    num_rows = vector_array.shape[0]
+    num_rows = vector_array.shape[0] if quantity in {"stress", "strain"} else len(ids)
     num_cols = len(selected_steps)
 
     # Pre-allocate the arrays for the formatted data
@@ -377,11 +409,13 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         if output_path.exists():
             output_path.unlink()
 
-        # Store output in npz file
-        if quantity in {"v", "d", "strain", "stress"}:
+        # Store output in npz file, with the node of each row
+        if quantity in {"strain", "stress"}:
             np.savez(output_path, component=formatted_data[i])
+        elif quantity in {"v", "d"}:
+            np.savez(output_path, component=formatted_data[i], ids=ids)
         else:
-            np.savez(output_path, component=quantity_magnitude)
+            np.savez(output_path, component=quantity_magnitude, ids=ids)
 
     # save dof_info_dict in case of strain
     if quantity in {"stress", "strain"}:

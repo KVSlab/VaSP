@@ -23,7 +23,7 @@ from tqdm import tqdm
 
 from vasp.postprocessing.postprocessing_h5py.chroma_filters import normalize, chroma_filterbank
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    read_npz_files, get_surface_topology_coords, get_coords, get_interface_ids, \
+    cache_has_ids, read_npz_rows, get_surface_topology_coords, get_coords, get_interface_ids, \
     get_domain_ids_specified_region
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 
@@ -209,7 +209,8 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     mesh_path = mesh_path.with_name(f"{mesh_path.stem}{mesh_name_suffix}{mesh_path.suffix}")
     mesh_path_fluid = mesh_path.with_name(f"{mesh_path.stem}_fluid.h5")  # Needed for formatting SPI data
 
-    formatted_data_folder_name = f"npz_{start_t}s_to_{end_t}s_stride_{stride}_save_deg_{save_deg}"
+    # The matrix of the sampling region only. Its own folder, since vasp-create-hi-pass-viz needs every node.
+    formatted_data_folder_name = f"npz_{start_t}s_to_{end_t}s_stride_{stride}_save_deg_{save_deg}_region"
     formatted_data_folder = folder_path / formatted_data_folder_name
     visualization_separate_domain_folder = folder_path / "Visualization_separate_domain"
     visualization_hi_pass_folder = folder_path / "Visualization_hi_pass"
@@ -298,6 +299,9 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
 
     logging.info("--- Obtained sample point IDs\n")
 
+    # The nodes to make the matrix for: the whole region, so that the matrix serves any samples of it
+    matrix_ids = np.unique(region_ids if sampling_method == "RandomPoint" else idx_sampled)
+
     # for "all" components, we read in each component from npz file (creating this file if it doesnt exist)
     # then we append all component dataframes together to create a spectrogram representing all components
     if component == "all":
@@ -312,23 +316,24 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
 
         logging.info("--- Preparing data")
 
-        # If the output file exists, don't re-make it
-        if formatted_data_path.exists():
+        # If the output file exists for the same nodes, don't re-make it
+        if cache_has_ids(formatted_data_path, matrix_ids):
             logging.info(f'--- Formatted data already exists at: {formatted_data_path}\n')
         else:
             if quantity == "wss":
                 create_transformed_matrix(visualization_separate_domain_folder, formatted_data_folder, mesh_path_fluid,
-                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride)
+                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride,
+                                          ids=matrix_ids)
             else:
                 # Make the output h5 files with quantity magnitudes
                 create_transformed_matrix(visualization_path, formatted_data_folder, mesh_path,
-                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride)
+                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride,
+                                          ids=matrix_ids)
 
         logging.info("--- Reading data")
 
         # Read in data for selected component
-        df = read_npz_files(formatted_data_path)
-        df = df.iloc[idx_sampled]
+        df = read_npz_rows(formatted_data_path, idx_sampled)
 
         # for first component
         if id_comp == 0:
