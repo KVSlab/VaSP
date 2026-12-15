@@ -52,6 +52,8 @@ This software is licensed under the **GNU Lesser General Public License (LGPL), 
 
 For more details, see the [`LICENSE`](LICENSE) file in this repository.
 
+Note that VaSP depends on [VaMPy](https://github.com/KVSlab/VaMPy) and [turtleFSI](https://github.com/KVSlab/turtleFSI), which are currently licensed under the GNU General Public License (GPL), version 3. Until they are relicensed, a program that uses the parts of VaSP that import them (pre-processing, the FEniCS post-processing in `postprocessing_fenics` and the simulation problems) is covered by the GPL as a whole.
+
 ## Authors
 * [David Bruneau](https://github.com/dbruneau-mie)
 * [Johannes Ring](https://github.com/johannesring)
