@@ -187,3 +187,13 @@ def test_spectra_of_all_rows_at_once_match_row_by_row():
     b, a = butter_bandpass(25.0, 15000.0, fs, order=6, btype="highpass")
     np.testing.assert_allclose(filtered.to_numpy(), [filtfilt(b, a, row) for row in df.to_numpy()], rtol=1e-12)
     assert filtered.index.equals(df.index)
+
+
+def test_pressure_with_the_default_component(legacy_run, monkeypatch):
+    """Pressure is a scalar: the default --component all gives its spectrum."""
+    _run_tool(monkeypatch, create_spectrum.main, legacy_run, "-q", "p")
+    csv = legacy_run / "Spectrograms" / f"p_mag_n_samples_20_psd_no_filter_{legacy_run.parent.name}.csv"
+    freqs, log_psd = np.loadtxt(csv, delimiter=",").T
+    assert abs(freqs[np.argmax(log_psd)] - FREQUENCY["p"]) <= freqs[1]
+    with pytest.raises(ValueError, match="no component"):
+        _sample(legacy_run, quantity="p", component="x")

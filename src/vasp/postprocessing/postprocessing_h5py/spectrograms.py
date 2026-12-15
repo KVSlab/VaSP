@@ -80,7 +80,7 @@ def read_command_line_spec() -> argparse.Namespace:
                              "fluid in the sac or all nodes through the wall.")
     parser.add_argument('--component', type=str, default="all",
                         help="Component of the data to visualize. Choose 'x', 'y', 'z', 'mag' (magnitude) or 'all' "
-                             "(to combine all components).")
+                             "(to combine all components). Pressure and wss have 'mag' only, also with 'all'.")
     parser.add_argument('--sampling-method', type=str, default="RandomPoint",
                         help="Sampling method for spectrogram generation. Choose from 'RandomPoint' (random nodes), "
                              "'PointList' (list of points specified by '--point-ids'), or 'Spatial' (ensures uniform "
@@ -187,7 +187,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
             y_min, y_max, z_min, z_max]. The box is defined by the minimum and maximum values of x, y, and z.
         quantity (str): Quantity to postprocess.
         interface_only (bool): Whether to include only interface ID's.
-        component (str): Component of the data to be visualized.
+        component (str): Component of the data to be visualized ('mag' for p and wss, whatever is given).
         point_ids (int): List of Point IDs (used when sampling_method="PointList").
         sampling_method (str): Method for sampling data ("RandomPoint", "PointList", or "Spatial").
         fluid_domain_id (int or list): ID of the fluid domain
@@ -197,6 +197,12 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     Returns:
         tuple: (Processed data type, DataFrame, Case name, Image folder, Hi-pass visualization folder).
     """
+    if quantity in {"p", "wss"}:
+        # Scalars (wss is cached as its magnitude): their only component is 'mag'
+        if component not in {"all", "mag"}:
+            raise ValueError(f"'{quantity}' has no component '{component}': use 'mag' or 'all'")
+        component = "mag"
+
     folder_path = Path(folder)
     case_name = folder_path.parent.name
     visualization_path = folder_path / "Visualization"
