@@ -7,8 +7,8 @@
 This file contains helper functions for creating spectrograms.
 """
 
+import argparse
 import sys
-import configargparse
 import logging
 from pathlib import Path
 from typing import Union, Optional, Literal
@@ -28,13 +28,16 @@ from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import c
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 
 
-def read_command_line_spec() -> configargparse.Namespace:
+def read_command_line_spec() -> argparse.Namespace:
     """
     Read arguments from the command line using ConfigArgParse.
 
     Returns:
         Namespace: Parsed command-line arguments.
     """
+    # Imported here, so that the spectral functions can be used without configargparse
+    import configargparse
+
     parser = configargparse.ArgumentParser(formatter_class=configargparse.RawDescriptionHelpFormatter)
 
     parser.add_argument("--folder", type=Path, required=True, default=None,
