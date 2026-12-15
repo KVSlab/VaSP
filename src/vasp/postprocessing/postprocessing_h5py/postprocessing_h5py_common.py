@@ -379,9 +379,9 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
 
         # Store output in npz file
         if quantity in {"v", "d", "strain", "stress"}:
-            np.savez_compressed(output_path, component=formatted_data[i])
+            np.savez(output_path, component=formatted_data[i])
         else:
-            np.savez_compressed(output_path, component=quantity_magnitude)
+            np.savez(output_path, component=quantity_magnitude)
 
     # save dof_info_dict in case of strain
     if quantity in {"stress", "strain"}:

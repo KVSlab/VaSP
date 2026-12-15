@@ -5,6 +5,7 @@ mesh with sine waves of known frequency as velocity, displacement and pressure."
 import json
 import shutil
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +80,9 @@ def test_transformed_matrix_has_a_column_per_step(legacy_run, tmp_path, stride):
     assert x.shape == (len(_coords(legacy_run)), len(steps))
     expected = np.stack([signal("v", _coords(legacy_run), (i + 1) * DT)[:, 0] for i in steps], axis=1)
     np.testing.assert_allclose(x, expected, rtol=1e-14, atol=0)
+    # The cache is written uncompressed: zlib took most of the time, for little gain on simulation data
+    with zipfile.ZipFile(output / "v_x.npz") as cache:
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in cache.infolist())
 
 
 def test_transformed_matrix_raises_instead_of_caching_zeros(legacy_run, tmp_path):
