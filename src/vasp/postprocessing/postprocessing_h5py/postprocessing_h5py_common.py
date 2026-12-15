@@ -279,27 +279,6 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
 
     logging.info(f"--- Total number of timesteps: {num_ts}")
 
-    # Get shape of output data
-    num_rows = vector_array.shape[0]
-    if quantity in {"d", "v", "p"}:
-        num_cols = int((end_t - start_t) / (time_between_files * stride)) - 1
-    elif quantity in {"wss", "stress", "strain"}:
-        num_cols = num_ts - 1
-
-    # Pre-allocate the arrays for the formatted data
-    if quantity in {"v", "d"}:
-        quantity_x, quantity_y, quantity_z = [np.zeros((num_rows, num_cols)) for _ in range(3)]
-    elif quantity in {"stress", "strain"}:
-        quantity_11, quantity_12, quantity_22, quantity_23, quantity_33, quantity_31 = \
-            [np.zeros((num_rows, num_cols)) for _ in range(6)]
-
-    quantity_magnitude = np.zeros((num_rows, num_cols))
-
-    # Initialize variables
-    tol = 1e-8  # temporal spacing tolerance
-    idx_zeroed = 0  # Output index for formatted data
-    h5_file_prev = None
-
     # Set start and stop timesteps
     if parameters is not None:
         dt = parameters["dt"]
@@ -314,9 +293,29 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         start = 0
         stop = num_ts - 1
 
-    # Initialize tqdm with the total number of iterations
-    progress_bar = tqdm(total=stop - start, desc="--- Transferring timestep", unit="step")
-    for i in range(start, stop):
+    # The timesteps within the desired timeframe and with the correct stride: one column each
+    selected_steps = [i for i in range(start, min(stop, num_ts)) if start_t <= time_ts[i] <= end_t and i % stride == 0]
+    if not selected_steps:
+        raise ValueError(f"No timesteps of {xdmf_path} between {start_t} and {end_t}")
+
+    # Get shape of output data
+    num_rows = vector_array.shape[0]
+    num_cols = len(selected_steps)
+
+    # Pre-allocate the arrays for the formatted data
+    if quantity in {"v", "d"}:
+        quantity_x, quantity_y, quantity_z = [np.zeros((num_rows, num_cols)) for _ in range(3)]
+    elif quantity in {"stress", "strain"}:
+        quantity_11, quantity_12, quantity_22, quantity_23, quantity_33, quantity_31 = \
+            [np.zeros((num_rows, num_cols)) for _ in range(6)]
+
+    quantity_magnitude = np.zeros((num_rows, num_cols))
+
+    # Initialize variables
+    tol = 1e-8  # temporal spacing tolerance
+    h5_file_prev = None
+
+    for idx_zeroed, i in enumerate(tqdm(selected_steps, desc="--- Transferring timestep", unit="step")):
         time_file = time_ts[i]
 
         # Check if the spacing between files is not equal to the intended timestep
@@ -331,45 +330,31 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
             vector_data = h5py.File(h5_file, 'r')
 
         h5_file_prev = h5_file
-        # If the timestep falls within the desired timeframe and has the correct stride
-        if start_t <= time_file <= end_t and i % stride == 0:
-            # Open Vector Array from h5 file
-            array_name = format_string.format(index_ts[i])
-            vector_array_full = vector_data[array_name][:, :]
 
-            try:
-                # Get required data depending on whether pressure, displacement, or velocity
-                if quantity in {"p", "wss", "mps"}:
-                    quantity_magnitude[:, idx_zeroed] = vector_array_full[ids, 0]
-                elif quantity in {"stress", "strain"}:
-                    # NOTE: here vector array is just one-d array and that's why we need to reshape it
-                    # h5 file is strcutured in a different way than the other quantities
-                    vector_array = vector_array_full[ids, :]
-                    vector_array = vector_array.reshape((reshaped_num_rows, 9))
-                    quantity_11[:, idx_zeroed] = vector_array[:, 0]
-                    quantity_12[:, idx_zeroed] = vector_array[:, 1]
-                    quantity_22[:, idx_zeroed] = vector_array[:, 4]
-                    quantity_23[:, idx_zeroed] = vector_array[:, 5]
-                    quantity_33[:, idx_zeroed] = vector_array[:, 8]
-                    quantity_31[:, idx_zeroed] = vector_array[:, 6]
-                else:
-                    vector_array = vector_array_full[ids, :]
-                    quantity_x[:, idx_zeroed] = vector_array[:, 0]
-                    quantity_y[:, idx_zeroed] = vector_array[:, 1]
-                    quantity_z[:, idx_zeroed] = vector_array[:, 2]
-                    quantity_magnitude[:, idx_zeroed] = LA.norm(vector_array, axis=1)
+        # Open Vector Array from h5 file
+        array_name = format_string.format(index_ts[i])
+        vector_array_full = vector_data[array_name][:, :]
 
-            except Exception as e:
-                logging.error(f"ERROR: An unexpected error occurred - {e}")
-                break
-
-            # Update the information in the progress bar
-            progress_bar.set_postfix({"Timestep": index_ts[i], "Time": time_ts[i], "File": h5_ts[i]})
-            idx_zeroed += 1  # Move to the next index of the output h5 file
-
-        progress_bar.update()
-
-    progress_bar.close()
+        # Get required data depending on whether pressure, displacement, or velocity
+        if quantity in {"p", "wss", "mps"}:
+            quantity_magnitude[:, idx_zeroed] = vector_array_full[ids, 0]
+        elif quantity in {"stress", "strain"}:
+            # NOTE: here vector array is just one-d array and that's why we need to reshape it
+            # h5 file is strcutured in a different way than the other quantities
+            vector_array = vector_array_full[ids, :]
+            vector_array = vector_array.reshape((reshaped_num_rows, 9))
+            quantity_11[:, idx_zeroed] = vector_array[:, 0]
+            quantity_12[:, idx_zeroed] = vector_array[:, 1]
+            quantity_22[:, idx_zeroed] = vector_array[:, 4]
+            quantity_23[:, idx_zeroed] = vector_array[:, 5]
+            quantity_33[:, idx_zeroed] = vector_array[:, 8]
+            quantity_31[:, idx_zeroed] = vector_array[:, 6]
+        else:
+            vector_array = vector_array_full[ids, :]
+            quantity_x[:, idx_zeroed] = vector_array[:, 0]
+            quantity_y[:, idx_zeroed] = vector_array[:, 1]
+            quantity_z[:, idx_zeroed] = vector_array[:, 2]
+            quantity_magnitude[:, idx_zeroed] = LA.norm(vector_array, axis=1)
 
     vector_data.close()
     logging.info("--- Finished reading h5 files")
