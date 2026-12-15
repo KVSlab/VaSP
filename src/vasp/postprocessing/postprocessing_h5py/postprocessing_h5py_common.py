@@ -1,5 +1,5 @@
 # Copyright (c) 2023 David Bruneau
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # Contributions:
 #   2023 Daniel Macdonald
 

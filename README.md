@@ -1,6 +1,6 @@
 # VaSP - ***Va***scular Fluid-***S***tructure Interaction ***P***ipeline
 
-[![GPL-3.0](https://img.shields.io/github/license/KVSlab/VaSP)](LICENSE)
+[![LGPL-3.0](https://img.shields.io/badge/license-LGPL--3.0--or--later-blue)](LICENSE)
 [![codecov](https://codecov.io/gh/KVSlab/VaSP/graph/badge.svg?token=LNyRxL8Uyw)](https://codecov.io/gh/KVSlab/VaSP)
 [![CI](https://github.com/KVSlab/VaSP/actions/workflows/check_and_test_package.yml/badge.svg)](https://github.com/KVSlab/VaSP/actions/workflows/check_and_test_package.yml)
 [![GitHub pages](https://github.com/KVSlab/VaSP/actions/workflows/build_docs.yml/badge.svg)](https://github.com/KVSlab/VaSP/actions/workflows/build_docs.yml)
@@ -48,7 +48,7 @@ If you use VaSP in your research, please cite:
 The paper is available [here](https://doi.org/10.1016/j.softx.2025.102392).
 
 ## License
-This software is licensed under the **GNU General Public License (GPL), version 3 or (at your option) any later version**.
+This software is licensed under the **GNU Lesser General Public License (LGPL), version 3 or (at your option) any later version**.
 
 For more details, see the [`LICENSE`](LICENSE) file in this repository.
 

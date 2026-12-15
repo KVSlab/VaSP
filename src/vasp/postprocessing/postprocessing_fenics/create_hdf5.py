@@ -1,6 +1,6 @@
 # Copyright (c) 2023 David Bruneau
 # Modified by Kei Yamamoto 2023
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-or-later
 
 """
 This script reads the displacement and velocity data from turtleFSI output and reformats the data so that it can be read

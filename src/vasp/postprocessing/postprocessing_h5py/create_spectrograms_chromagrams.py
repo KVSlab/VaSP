@@ -1,5 +1,5 @@
 # Copyright (c) 2023 David Bruneau
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-or-later
 
 """
 This script creates spectrograms, power spectral density and chromagrams from formatted matrices (.npz files)"
