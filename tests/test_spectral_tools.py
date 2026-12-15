@@ -5,13 +5,16 @@ mesh with sine waves of known frequency as velocity, displacement and pressure."
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
 import pytest
 
+from vasp.postprocessing.postprocessing_common import get_domain_ids
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
     create_xdmf_file
+from vasp.postprocessing.postprocessing_h5py.spectrograms import find_points_in_sphere, read_spectrogram_data
 
 MESH = Path(__file__).parent / "test_data" / "cylinder" / "cylinder.h5"
 DT = 0.001
@@ -85,3 +88,25 @@ def test_transformed_matrix_raises_instead_of_caching_zeros(legacy_run, tmp_path
     with pytest.raises(ValueError):
         create_transformed_matrix(legacy_run / "Visualization", output, small_mesh, "case", 0.0, 0.1, "v", 1, 2)
     assert not list(output.glob("*.npz"))
+
+
+def _sample(folder: Path, **kwargs):
+    options: dict[str, Any] = dict(
+        save_deg=1, stride=1, start_t=0.0, end_t=0.1, n_samples=20, sampling_region="sphere",
+        fluid_sampling_domain_id=1, solid_sampling_domain_id=2, fsi_region=[0.0, 0.0, 0.0, 0.0004], quantity="v",
+        interface_only=False, component="x", point_ids=[], fluid_domain_id=1, solid_domain_id=2)
+    options.update(kwargs)
+    return read_spectrogram_data(folder, folder / "Mesh" / "mesh.h5", **options)
+
+
+def test_random_sampling_is_seeded_and_without_replacement(legacy_run):
+    fluid_ids, _, _ = get_domain_ids(legacy_run / "Mesh" / "mesh.h5", 1, 2)
+    region = np.intersect1d(fluid_ids, find_points_in_sphere(np.zeros(3), 0.0004, _coords(legacy_run)))
+    samples = _sample(legacy_run)[1].index.to_numpy()
+    assert len(np.unique(samples)) == len(samples) == 20
+    assert np.all(np.isin(samples, region))
+    np.testing.assert_array_equal(_sample(legacy_run)[1].index, samples)
+    assert not np.array_equal(_sample(legacy_run, seed=1)[1].index, samples)
+    # More samples than nodes: every node once
+    every = _sample(legacy_run, n_samples=10 * len(region))[1].index.to_numpy()
+    np.testing.assert_array_equal(np.sort(every), region)

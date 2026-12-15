@@ -190,3 +190,9 @@ In the following, we will give an overview and explanations for each scripts.
 ## **postprocessing_h5py**
    - **Purpose**: Focuses on postprocessing tasks involving HDF5 files, utilizing the `h5py` library.
    - **Contents**: Includes scripts for creating spectrograms, chromagrams, high-pass visualizations, spectra, and applying chroma filters, along with common H5PY-related postprocessing utilities.
+
+   - `create_spectrograms_chromagrams.py`, `create_spectrum.py` - Average spectrogram, chromagram and spectral bandness index (`vasp-create-spectrograms-chromagrams`), or power spectrum (`vasp-create-spectrum`), of a quantity (`-q d`, `v` or `p`) over nodes sampled in a region (`--sampling-region sphere` with `--fsi-region x y z r`, `domain` or `box`): solid nodes for `d`, fluid nodes for `v` and `p`, or the interface with `--interface-only`.
+   ```console
+   vasp-create-spectrograms-chromagrams --folder /path/to/your/result -q d --start-time 0.951 --end-time 1.902
+   ```
+   With `--sampling-method RandomPoint` (the default), `--n-samples` nodes (default 1000) are drawn from the region without replacement, with the random generator seeded by `--seed` (default 0): runs with the same options sample the same nodes, so a spectrum and a spectrogram made separately describe the same points. If the region has fewer nodes, all of them are used.

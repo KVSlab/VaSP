@@ -89,6 +89,9 @@ def read_command_line_spec() -> argparse.Namespace:
                              "towards the boundary layer).")
     parser.add_argument('--n-samples', type=int, default=1000,
                         help="Number of samples to generate spectrogram data (ignored for PointList sampling).")
+    parser.add_argument('--seed', type=int, default=0,
+                        help="Seed of the random sampling (RandomPoint), so that runs with the same options sample "
+                             "the same nodes. Default is 0.")
     parser.add_argument("--point-ids", nargs="+", type=int, default=[-1000000],
                         help="Input list of points for spectrograms a list. For "
                              "example: --point-ids 1003 1112 17560, gives an average spectrogram for those points"
@@ -165,7 +168,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
                           fluid_sampling_domain_id: int, solid_sampling_domain_id: int, fsi_region: list[float],
                           quantity: str, interface_only: bool, component: str, point_ids: list[int],
                           fluid_domain_id: Union[int, list[int]], solid_domain_id: Union[int, list[int]],
-                          sampling_method: str = "RandomPoint"):
+                          sampling_method: str = "RandomPoint", seed: int = 0):
     """
     Read spectrogram data and perform processing steps.
 
@@ -190,6 +193,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
         sampling_method (str): Method for sampling data ("RandomPoint", "PointList", or "Spatial").
         fluid_domain_id (int or list): ID of the fluid domain
         solid_domain_id (int or list): ID of the solid domain
+        seed (int): Seed of the random sampling (used when sampling_method="RandomPoint").
 
     Returns:
         tuple: (Processed data type, DataFrame, Case name, Image folder, Hi-pass visualization folder).
@@ -275,7 +279,10 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     logging.info(f"\n--- Sampling data using '{sampling_method}' sampling method")
 
     if sampling_method == "RandomPoint":
-        idx_sampled = np.random.choice(region_ids, n_samples)
+        if n_samples > len(region_ids):
+            logging.warning(f"WARNING: Only {len(region_ids)} nodes in the region, fewer than --n-samples {n_samples}")
+        idx_sampled = np.random.default_rng(seed).choice(region_ids, min(n_samples, len(region_ids)),
+                                                         replace=False)
         quantity_component_name = f"{quantity}_{component}_n_samples_{n_samples}"
     elif sampling_method == "PointList":
         idx_sampled = np.array(point_ids)
