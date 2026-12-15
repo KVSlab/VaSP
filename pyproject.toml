@@ -39,6 +39,10 @@ test = ["flake8", 'mypy', "pytest", "pytest-cov", "pytest-xdist"]
 
 docs = ["jupyter-book<2"]
 
+[tool.setuptools.package-data]
+# Fourier coefficients of the inflow and pressure waveforms, read by aneurysm.py and offset_stenosis.py
+"vasp.simulations" = ["FC_*"]
+
 [tool.pytest.ini_options]
 addopts = [
     "--import-mode=importlib",
