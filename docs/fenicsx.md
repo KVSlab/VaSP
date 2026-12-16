@@ -266,6 +266,12 @@ Yamamoto et al. 2025): `<field>_amplitude_magnitude`, `MaxPrincipalStrain_amplit
 `MaxPrincipalStress_amplitude`. The percentiles of that over the nodes at each step go to
 `<field>_<band>_amplitude.csv`; Bruneau et al. plot the 99th.
 
+With `--points x y z [x y z ...]`, the tool also writes the time series at the node of the domain nearest each
+point. `<field>_points.csv` lists the points, the nodes found and their distance. For each band,
+`<field>_<band>_point_<i>.csv` holds the time, the raw field, the filtered field and, with `--amplitude`, the
+amplitude, with the magnitude of each vector. Side by side, the raw and filtered series show what the filter took
+away.
+
 `d`, `v` and `p` are read from the run, on the solid (`d`) or the fluid (`v`, `p`) unless `--domain` says
 otherwise. `strain` and `stress` are the `GreenLagrangeStrain` and `TrueStress` that `vaspx-compute-stress` wrote
 (`<output>/stress_strain.vtkhdf`, or `--stress-strain`). Restarted runs read as one series, but the selected steps
@@ -280,6 +286,7 @@ must be equally spaced.
 | `--order` | 5 | order of each Butterworth filter |
 | `--amplitude`, `--window` | off, 250 | write the moving RMS amplitude over `window` steps |
 | `--domain` | `solid` for `d`, `fluid` for `v`, `p` | `fluid`, `solid` or `all` |
+| `--points` | none | x y z of each point to write the time series at, to CSV |
 | `-st`, `--start-time`, `-et`, `--end-time`, `--stride` | every step | time window, ends included |
 
 The filter needs the whole time series of a node, so each rank holds its share of the nodes at every selected
@@ -294,8 +301,10 @@ Differences from `vasp-create-hi-pass-viz`:
   cut, that form is unstable at a sampling frequency of 20 kHz (2% error at the band) and loses accuracy at 10 kHz.
 - It used a sampling frequency of `1/dt - 1` Hz, moving every band edge by `dt` relative.
 - Its moving RMS was zero over the first and last half window.
-- It wrote the field on the whole mesh, and point traces at `--point-ids`; use `vaspx-create-spectrum` with
-  `--sampling-method PointList` for those.
+- It wrote the field on the whole mesh.
+- It took its point traces at `--point-ids`, node numbers of the separate-domain mesh, and wrote only the raw
+  field there, with a plot. `--points` takes coordinates, since dolfinx renumbers the nodes, and adds the filtered
+  field and the amplitude; it makes no plot.
 
 On the 100k-cell aneurysm (101 steps at 1 kHz), with `--amplitude`, displacement (44,740 nodes) took 3.6 s on one
 rank and 2.6 s on four, velocity (84,331 nodes) 5.5 s and 3.4 s, and strain 17 s and 7.8 s; most of it is

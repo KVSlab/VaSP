@@ -7,6 +7,7 @@ Each node's time series is filtered on its own with a zero-phase Butterworth fil
 ranks by node: each rank reads its nodes at every selected step, filters them and writes the result. With
 ``--amplitude``, the moving root-mean-square of the filtered field is written too, with its magnitude (vectors)
 or largest eigenvalue (tensors), and the percentiles of that over the nodes at each step go to a CSV file.
+With ``--points``, the raw and filtered time series at the nodes nearest the given points go to CSV files too.
 
 The fields are read from the run (``d``, ``v``, ``p``) or from the output of ``vaspx-compute-stress``
 (``strain``, ``stress``). Filter transients and the cut-short RMS window make the first and last steps less
@@ -25,6 +26,7 @@ import io4dolfinx
 import numpy as np
 import numpy.typing as npt
 from mpi4py import MPI
+from scipy.spatial import cKDTree
 
 from vasp.postprocessing.fsi_run import add_run_arguments, add_time_arguments, read_parameters, resolve_run_paths
 from vasp.postprocessing.postprocessing_fenicsx.compute_stress_strain import OUTPUT_NAME as STRESS_STRAIN_NAME
@@ -34,6 +36,7 @@ from vasp.postprocessing.temporal_filter import (Band, design_filter, filter_ser
 
 OUTPUT_FOLDER = "hi_pass"
 PERCENTILES = [0, 1, 2.5, 5, 10, 50, 90, 95, 97.5, 99, 100]
+COMPONENTS = {1: [""], 3: ["_x", "_y", "_z"], 9: [f"_{a}{b}" for a in "xyz" for b in "xyz"]}
 
 
 @dataclass(frozen=True)
@@ -78,11 +81,64 @@ def _magnitude(quantity: Quantity, rms: npt.NDArray[np.float64]) -> tuple[str, n
     return f"{quantity.principal}_amplitude", np.linalg.eigvalsh(tensors)[..., -1]
 
 
+class PointTraces:
+    """The time series at the owned node nearest each of ``points``, over all ranks."""
+
+    def __init__(self, space: dolfinx.fem.FunctionSpace, points: npt.ArrayLike, comm: MPI.Comm):
+        self.comm, self.points = comm, np.reshape(np.asarray(points, dtype=np.float64), (-1, 3))
+        # The dofs of a geometry space are the mesh nodes
+        x = space.mesh.geometry.x[:space.dofmap.index_map.size_local]
+        if len(x):
+            distance, self.local = cKDTree(x).query(self.points)
+        else:
+            distance, self.local = np.full(len(self.points), np.inf), np.zeros(len(self.points), dtype=np.int64)
+        # The lowest rank wins a tie
+        self.owner = np.argmin(comm.allgather(distance), axis=0)
+        self.mine = np.flatnonzero(self.owner == comm.rank)
+        self.nodes = self._gather({int(i): np.append(x[self.local[i]], distance[i]) for i in self.mine})
+
+    def _gather(self, mine: dict[int, npt.NDArray[np.floating]]) -> npt.NDArray[np.floating] | None:
+        """On rank 0, the arrays of every point stacked on the last axis; on other ranks None."""
+        gathered = self.comm.gather(mine, root=0)
+        if gathered is None:
+            return None
+        merged = {i: v for part in gathered for i, v in part.items()}
+        return np.stack([merged[i] for i in range(len(self.points))], axis=-1)
+
+    def gather(self, values: npt.NDArray[np.floating], size: int) -> npt.NDArray[np.floating] | None:
+        """On rank 0, the series (steps, size, points) at the points of ``values`` (steps, local nodes * size)."""
+        return self._gather({int(i): values[:, self.local[i] * size:(self.local[i] + 1) * size] for i in self.mine})
+
+    def write_nodes(self, path: Path) -> None:
+        if self.nodes is not None:
+            table = np.column_stack([np.arange(len(self.points)), self.points, self.nodes.T])
+            np.savetxt(path, table, delimiter=",", header="point,x,y,z,node_x,node_y,node_z,distance",
+                       comments="", fmt=["%d"] + ["%.17g"] * 7)
+
+
+def _trace_columns(field: str, suffix: str, values: npt.NDArray[np.floating]) -> list[tuple[str, npt.NDArray]]:
+    """Named columns (steps, points) of a series (steps, size, points), with the magnitude of a vector."""
+    columns = [(f"{field}{c}{suffix}", values[:, k]) for k, c in enumerate(COMPONENTS[values.shape[1]])]
+    if values.shape[1] == 3:
+        columns.append((f"{field}_magnitude{suffix}", np.linalg.norm(values, axis=1)))
+    return columns
+
+
+def _write_traces(folder: Path, stem: str, times: npt.NDArray[np.float64],
+                  columns: list[tuple[str, npt.NDArray]]) -> None:
+    """``<stem>_point_<i>.csv``: the time and ``columns`` (steps, points) at point i."""
+    header = ",".join(["time"] + [name for name, _ in columns])
+    for i in range(columns[0][1].shape[1]):
+        table = np.column_stack([times] + [values[:, i] for _, values in columns])
+        np.savetxt(folder / f"{stem}_point_{i}.csv", table, delimiter=",", header=header, comments="")
+
+
 def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str | Path, output: str | Path,
                                  quantity: str = "v", bands: Sequence[Band] = (Band(25, 1000),),
                                  multiband: bool = False, order: int = 5, amplitude: bool = False,
                                  window: int = 250, domain: str | None = None,
-                                 stress_strain: str | Path | None = None, start: float | None = None,
+                                 stress_strain: str | Path | None = None, points: npt.ArrayLike | None = None,
+                                 start: float | None = None,
                                  end: float | None = None, stride: int = 1,
                                  backend_args: dict[str, Any] | None = None, comm: MPI.Comm = MPI.COMM_WORLD,
                                  verbose: bool = False) -> list[Path]:
@@ -91,7 +147,9 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
     holds its moving RMS over ``window`` steps and the magnitude of that, whose percentiles over the nodes at
     each step go to ``<field>_<band>_amplitude.csv``. ``domain`` (fluid, solid or all) is the part of the mesh of
     ``d``, ``v`` and ``p`` (default: solid for d, fluid for v and p). ``strain`` and ``stress`` are read from
-    ``stress_strain`` (default ``<output>/stress_strain.vtkhdf``). Returns the paths of the VTKHDF files.
+    ``stress_strain`` (default ``<output>/stress_strain.vtkhdf``). ``points`` (x y z of each, flat or (n, 3)) adds
+    ``<field>_points.csv`` with the node of the domain nearest each point, and ``<field>_<band>_point_<i>.csv``
+    with the raw and filtered series there (and the amplitude). Returns the paths of the VTKHDF files.
     """
     def log(message: str) -> None:
         if verbose and comm.rank == 0:
@@ -102,6 +160,8 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
         raise ValueError(f"Unknown quantity '{quantity}'; choose from {list(QUANTITIES)}")
     q = QUANTITIES[quantity]
     output = Path(output)
+    if points is not None and (np.size(points) == 0 or np.size(points) % 3):
+        raise ValueError("points needs x y z of each point")
     if q.domain is None:
         source = Path(stress_strain) if stress_strain is not None else output / STRESS_STRAIN_NAME
         if not source.exists():
@@ -135,6 +195,11 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
     if comm.rank == 0:
         folder.mkdir(parents=True, exist_ok=True)
     comm.barrier()
+    traces = raw = None
+    if points is not None:
+        traces = PointTraces(space, points, comm)
+        traces.write_nodes(folder / f"{q.field}_points.csv")
+        raw = traces.gather(data, q.value_size)  # before the last filter overwrites it
     num_owned = space.dofmap.index_map.size_local
     written = []
     for group, sos in zip(groups, filters):
@@ -169,6 +234,14 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
             header = "time," + ",".join(f"p{p:g}" for p in PERCENTILES)
             np.savetxt(folder / f"{stem}_amplitude.csv", np.array(csv_rows), delimiter=",", header=header,
                        comments="")
+        if traces is not None:
+            filtered_traces = traces.gather(filtered, q.value_size)
+            amplitude_traces = traces.gather(magnitude, 1) if amplitude else None
+            if raw is not None and filtered_traces is not None:  # rank 0
+                columns = _trace_columns(q.field, "", raw) + _trace_columns(q.field, "_filtered", filtered_traces)
+                if amplitude_traces is not None:
+                    columns.append((name, amplitude_traces[:, 0]))
+                _write_traces(folder, stem, times, columns)
         log(f"{stem}: wrote {path} in {time.perf_counter() - tic:.2f} s")
         written.append(path)
     comm.barrier()  # the CSV files of rank 0 are complete when any rank returns
@@ -200,6 +273,8 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--stress-strain", type=Path,
                         help=f"output of vaspx-compute-stress, for strain and stress (default "
                              f"<output>/{STRESS_STRAIN_NAME})")
+    parser.add_argument("--points", type=float, nargs="+",
+                        help="x y z of each point: write the raw and filtered series at the nearest node to CSV")
     parser.add_argument("--verbose", action="store_true", help="print timings")
     return parser.parse_args(argv)
 
@@ -212,6 +287,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         paths.inputs, paths.parameters, paths.output, quantity=args.quantity,
         bands=parse_bands(args.bands, args.band_types), multiband=args.multiband, order=args.order,
         amplitude=args.amplitude, window=args.window, domain=args.domain, stress_strain=args.stress_strain,
+        points=args.points,
         start=args.start_time, end=args.end_time, stride=args.stride, verbose=args.verbose)
     if MPI.COMM_WORLD.rank == 0:
         print(f"Wrote {', '.join(str(p) for p in written)} in {time.perf_counter() - tic:.1f} s")

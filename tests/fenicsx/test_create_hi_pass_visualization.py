@@ -98,11 +98,45 @@ def test_high_pass_keeps_the_fast_tone(tone_run, shared_tmp_path):
     np.testing.assert_allclose(csv[:, 6], np.median(magnitude[:, :, 0], axis=1))  # p50
 
 
+def test_point_traces(tone_run, shared_tmp_path):
+    """--points: the fluid node nearest each point, with the raw and filtered velocity and the amplitude there."""
+    points = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]  # inside the cylinder, and far outside it
+    [path] = create_hi_pass_visualization([tone_run / "fsi.vtkhdf"], tone_run / "parameters.json", shared_tmp_path,
+                                          quantity="v", bands=[Band(25, np.inf)], amplitude=True, window=20,
+                                          points=points)
+    times, x, v = _read(path, "velocity")
+    _, _, magnitude = _read(path, "velocity_amplitude_magnitude")
+    nodes = np.loadtxt(path.with_name("velocity_points.csv"), delimiter=",", skiprows=1)
+    assert nodes.shape == (2, 8)
+    np.testing.assert_array_equal(nodes[:, 1:4], points)
+    distances = np.linalg.norm(x[None] - np.array(points)[:, None], axis=2)
+    np.testing.assert_allclose(nodes[:, 7], distances.min(axis=1))
+    for i, node in enumerate(nodes):
+        index = np.flatnonzero(np.all(x == node[4:7], axis=1))
+        assert len(index) == 1 and distances[i, index[0]] == distances[i].min()
+        with open(path.with_name(f"velocity_25_to_inf_point_{i}.csv")) as f:
+            assert f.readline().strip() == ",".join(
+                ["time"] + [f"velocity{c}" for c in ("_x", "_y", "_z", "_magnitude")]
+                + [f"velocity{c}_filtered" for c in ("_x", "_y", "_z", "_magnitude")]
+                + ["velocity_amplitude_magnitude"])
+        trace = np.loadtxt(path.with_name(f"velocity_25_to_inf_point_{i}.csv"), delimiter=",", skiprows=1)
+        np.testing.assert_allclose(trace[:, 0], times)
+        raw = np.stack([np.outer(tones(node[None, 4:7], t), DIRECTION)[0] for t in times])
+        np.testing.assert_allclose(trace[:, 1:4], raw, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(trace[:, 4], np.linalg.norm(raw, axis=1), rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(trace[:, 5:8], v[:, index[0]], rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(trace[:, 9], magnitude[:, index[0], 0], rtol=1e-12)
+
+
 def test_pressure_low_pass_and_multiband(tone_run, shared_tmp_path):
     """Pressure is a scalar. One file per band; with multiband, one file for the chained bands."""
     written = create_hi_pass_visualization([tone_run / "fsi.vtkhdf"], tone_run / "parameters.json", shared_tmp_path,
-                                           quantity="p", bands=[Band(0, 25), Band(100, 200)], amplitude=True)
+                                           quantity="p", bands=[Band(0, 25), Band(100, 200)], amplitude=True,
+                                           points=[0, 0, 0])
     assert [p.name for p in written] == ["pressure_0_to_25.vtkhdf", "pressure_100_to_200.vtkhdf"]
+    for path in written:
+        with open(path.with_name(f"{path.stem}_point_0.csv")) as f:
+            assert f.readline().strip() == "time,pressure,pressure_filtered,pressure_amplitude"
     for path, slow in zip(written, (True, False)):
         times, x, p = _read(path, "pressure")
         expected = np.stack([tones(x, t, slow=slow, fast=not slow) for t in times])
@@ -172,7 +206,8 @@ def test_errors(tone_run, shared_tmp_path):
                                  (dict(quantity="p", end=0.015), ValueError, "too few"),
                                  (dict(quantity="p", end=0.001), ValueError, "filtering needs more"),
                                  (dict(quantity="p", bands=[Band(600, 700)]), ValueError, "Nyquist"),
-                                 (dict(quantity="d", domain="wall"), ValueError, "Unknown domain")]:
+                                 (dict(quantity="d", domain="wall"), ValueError, "Unknown domain"),
+                                 (dict(quantity="p", points=[0, 0]), ValueError, "x y z")]:
         kwargs.setdefault("output", shared_tmp_path)
         with pytest.raises(error, match=match):
             create_hi_pass_visualization(run, prm, **kwargs)
@@ -180,5 +215,6 @@ def test_errors(tone_run, shared_tmp_path):
 
 def test_command_line(tone_run, shared_tmp_path):
     main(["--folder", str(tone_run), "--output", str(shared_tmp_path), "-q", "d", "--bands", "25", "inf", "140",
-          "160", "--band-types", "pass", "stop", "--multiband", "--domain", "all"])
+          "160", "--band-types", "pass", "stop", "--multiband", "--domain", "all", "--points", "0", "0", "0"])
     assert (shared_tmp_path / "hi_pass" / "displacement_25_to_inf_stop_140_to_160.vtkhdf").exists()
+    assert (shared_tmp_path / "hi_pass" / "displacement_25_to_inf_stop_140_to_160_point_0.csv").exists()
