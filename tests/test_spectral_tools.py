@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Tests of the legacy spectral tools (``postprocessing_h5py``) on a synthetic turtleFSI run folder: the cylinder
 mesh with sine waves of known frequency as velocity, displacement and pressure."""
 import json
