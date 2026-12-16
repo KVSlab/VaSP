@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Spectra and spectrograms of a run's VTKHDF output: ``vaspx-create-spectrum`` and
 ``vaspx-create-spectrograms-chromagrams``. h5py only, no dolfinx.
 
