@@ -241,6 +241,66 @@ On the 200k aneurysm run (240,705 nodes, 101 steps, 1.4 GB), with the file not i
 spectrogram took 2.5 s (0.6 s of it reading the samples) and 0.24 GB of memory. The legacy tool on the same data
 took 31 s and 1.0 GB, and cached 0.7 GB, before the fixes of KVSlab/VaSP#252, and 3.9 s, 0.29 GB and 0.1 GB after.
 
+## Band-filtered fields: `vaspx-create-hi-pass-viz`
+
+`vaspx-create-hi-pass-viz` filters a field in time at every node and writes the result for ParaView, to show
+where in the geometry the content of a frequency band is: the vibration of the wall above the frequencies of the
+cardiac cycle, or a single vibration mode.
+
+```console
+vaspx-create-hi-pass-viz --folder <run> -q d --bands 25 inf --amplitude
+mpirun -n 4 vaspx-create-hi-pass-viz --folder <run> -q d --start-time 0.951 --end-time 1.902 --bands 70 90 150 170
+vaspx-create-hi-pass-viz --folder <run> -q strain --bands 25 inf --amplitude
+```
+
+Each band is a Butterworth filter of `--order`, designed as second-order sections and applied forward and
+backward (`scipy.signal.sosfiltfilt`), so it shifts nothing in time. A band from 0 is a low-pass filter, and one
+up to `inf` (or the Nyquist frequency) a high-pass filter. Each band gets its own file,
+`<output>/hi_pass/<field>_<low>_to_<high>.vtkhdf`; with `--multiband` all bands are chained into one filter and
+one file, so that `--bands 25 inf 140 160 --band-types pass stop --multiband` keeps everything above 25 Hz but a
+mode at 140–160 Hz.
+
+With `--amplitude` the file also holds the moving root-mean-square of the filtered field over `--window` steps
+(`<field>_amplitude`, per component), and its magnitude (vectors) or largest eigenvalue (tensors, as in
+Yamamoto et al. 2025): `<field>_amplitude_magnitude`, `MaxPrincipalStrain_amplitude` or
+`MaxPrincipalStress_amplitude`. The percentiles of that over the nodes at each step go to
+`<field>_<band>_amplitude.csv`; Bruneau et al. plot the 99th.
+
+`d`, `v` and `p` are read from the run, on the solid (`d`) or the fluid (`v`, `p`) unless `--domain` says
+otherwise. `strain` and `stress` are the `GreenLagrangeStrain` and `TrueStress` that `vaspx-compute-stress` wrote
+(`<output>/stress_strain.vtkhdf`, or `--stress-strain`). Restarted runs read as one series, but the selected steps
+must be equally spaced.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `-q`, `--quantity` | `v` | `d`, `v`, `p`, `strain` or `stress` |
+| `--bands` | `25 1000` | pairs of low and high frequencies in Hz |
+| `--band-types` | all `pass` | `pass` or `stop`, one per band |
+| `--multiband` | off | chain the bands into one filter and one file |
+| `--order` | 5 | order of each Butterworth filter |
+| `--amplitude`, `--window` | off, 250 | write the moving RMS amplitude over `window` steps |
+| `--domain` | `solid` for `d`, `fluid` for `v`, `p` | `fluid`, `solid` or `all` |
+| `-st`, `--start-time`, `-et`, `--end-time`, `--stride` | every step | time window, ends included |
+
+The filter needs the whole time series of a node, so each rank holds its share of the nodes at every selected
+step in memory: 8 bytes per component, node and step. A cardiac cycle of 950 steps of velocity on a mesh of 1M
+nodes needs about 23 GB in all, 1.4 GB per rank on 16 ranks, and about twice that with `--amplitude`. The first
+and last steps carry the filter's start-up transient, and their RMS window is cut short at the ends of the
+series, so select a window with some margin.
+
+Differences from `vasp-create-hi-pass-viz`:
+
+- The legacy tool designed its filters as transfer functions (b, a). For an order-5 band-pass with a 25 Hz low
+  cut, that form is unstable at a sampling frequency of 20 kHz (2% error at the band) and loses accuracy at 10 kHz.
+- It used a sampling frequency of `1/dt - 1` Hz, moving every band edge by `dt` relative.
+- Its moving RMS was zero over the first and last half window.
+- It wrote the field on the whole mesh, and point traces at `--point-ids`; use `vaspx-create-spectrum` with
+  `--sampling-method PointList` for those.
+
+On the 100k-cell aneurysm (101 steps at 1 kHz), with `--amplitude`, displacement (44,740 nodes) took 3.6 s on one
+rank and 2.6 s on four, velocity (84,331 nodes) 5.5 s and 3.4 s, and strain 17 s and 7.8 s; most of it is
+writing. The legacy tool's per-node loops alone would take about 80 s, 150 s and 480 s on the same data.
+
 ## What replaces the legacy mesh and HDF5 steps
 
 The legacy chain had to run `vasp-refine-mesh`, `vasp-separate-mesh` and `vasp-create-hdf5` before any FEniCS
