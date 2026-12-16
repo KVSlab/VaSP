@@ -93,7 +93,7 @@ def test_stress():
         u = dolfinx.fem.Function(
             dolfinx.fem.functionspace(domain, ("Lagrange", 2, (3,)))
         )
-        V_sub = dolfinx.fem.functionspace(submesh, ("DG", 1, (3,)))
+        V_sub = dolfinx.fem.functionspace(submesh, ("DG", 0, (3,)))
         stress = Stress(u, V_sub, mu, entity_map)
         normals = _unit_cube_outward_normal(submesh)
 
@@ -111,6 +111,13 @@ def test_stress():
             )
 
 
+def test_stress_space_must_be_dg0():
+    domain, submesh, entity_map = _unit_cube_boundary(dolfinx.mesh.CellType.tetrahedron, N=1)
+    u = dolfinx.fem.Function(dolfinx.fem.functionspace(domain, ("Lagrange", 2, (3,))))
+    with pytest.raises(ValueError, match="DG0"):
+        Stress(u, dolfinx.fem.functionspace(submesh, ("DG", 1, (3,))), 1.0, entity_map)
+
+
 def test_wall_shear_stress_independent_of_pressure():
     """The wall shear stress of the full Cauchy stress equals that of ``Stress``, which omits p."""
     mu = 0.035
@@ -122,7 +129,7 @@ def test_wall_shear_stress_independent_of_pressure():
         p.interpolate(lambda x: 10 + 50 * x[0] - 20 * x[1] * x[2])
         n = ufl.FacetNormal(domain)
 
-        V_sub = dolfinx.fem.functionspace(submesh, ("DG", 1, (3,)))
+        V_sub = dolfinx.fem.functionspace(submesh, ("DG", 0, (3,)))
         tau_full = dolfinx.fem.Function(V_sub)
         InterpolateDG(wall_shear_stress(cauchy_stress(u, p, mu), n), V_sub, entity_map)(
             tau_full

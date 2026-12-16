@@ -121,7 +121,7 @@ def wall_shear_stress(sigma: ufl.core.expr.Expr, n: ufl.core.expr.Expr) -> ufl.c
 
 
 class Stress:
-    """Wall shear stress of a velocity field, on a facet submesh of its mesh.
+    """Wall shear stress of a velocity field, as one value per facet of a facet submesh of its mesh (DG0).
 
     See :py:func:`wall_shear_stress`. Since the pressure does not contribute, only the viscous
     part ``2 mu_f sym(grad(u))`` of the Cauchy stress is used. The expression is compiled once,
@@ -130,7 +130,7 @@ class Stress:
 
     Args:
         u: Velocity field on the parent mesh
-        V_sub: Vector space on the facet submesh to evaluate the wall shear stress in
+        V_sub: Vector DG0 space on the facet submesh to evaluate the wall shear stress in
         mu_f: Dynamic viscosity
         entity_map: Entity map from :py:func:`dolfinx.mesh.create_submesh` relating the submesh
             of ``V_sub`` to the mesh of ``u``
@@ -145,6 +145,9 @@ class Stress:
         entity_map: dolfinx.mesh.EntityMap,
         cells: npt.NDArray[np.int32] | None = None,
     ):
+        element = V_sub.ufl_element()
+        if element.embedded_superdegree != 0 or len(V_sub.value_shape) != 1:
+            raise ValueError("The wall shear stress is evaluated in a vector DG0 space only")
         n = ufl.FacetNormal(u.function_space.mesh)
         sigma_viscous = cauchy_stress(u, 0.0, mu_f)
         self._interpolator = InterpolateDG(
