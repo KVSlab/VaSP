@@ -124,9 +124,16 @@ class Stress:
     """Wall shear stress of a velocity field, as one value per facet of a facet submesh of its mesh (DG0).
 
     See :py:func:`wall_shear_stress`. Since the pressure does not contribute, only the viscous
-    part ``2 mu_f sym(grad(u))`` of the Cauchy stress is used. The expression is compiled once,
-    and every call evaluates it at the current values of ``u`` directly at the interpolation
-    points of ``V_sub``, without a projection.
+    part of the Cauchy stress is used. With a displacement ``d`` of the mesh (the ALE displacement
+    of an FSI run), the stress and the normal are those of the deformed wall: with ``F = I + grad(d)``,
+    the velocity gradient is ``grad(u) F^-1`` and the normal is ``F^-T N / |F^-T N|`` (Nanson's
+    formula), where ``N`` is the normal of the undeformed facet. Without ``d``, the undeformed wall
+    is used. The expression is compiled once, and every call evaluates it at the current values of
+    ``u`` and ``d`` at the midpoint of each facet, without a projection.
+
+    The midpoint value is the facet average where the wall shear stress is linear on the facet: for
+    P2 velocity on the undeformed, straight-sided wall. On the deformed wall, ``F^-1`` makes it
+    nonlinear, and the midpoint value approximates the average.
 
     Args:
         u: Velocity field on the parent mesh
@@ -135,6 +142,7 @@ class Stress:
         entity_map: Entity map from :py:func:`dolfinx.mesh.create_submesh` relating the submesh
             of ``V_sub`` to the mesh of ``u``
         cells: The fluid cells, needed where the submesh facets are interior facets of the mesh of ``u``
+        d: Displacement of the mesh of ``u``, for the wall shear stress on the deformed wall
     """
 
     def __init__(
@@ -144,12 +152,19 @@ class Stress:
         mu_f: float | dolfinx.fem.Constant,
         entity_map: dolfinx.mesh.EntityMap,
         cells: npt.NDArray[np.int32] | None = None,
+        d: dolfinx.fem.Function | None = None,
     ):
         element = V_sub.ufl_element()
         if element.embedded_superdegree != 0 or len(V_sub.value_shape) != 1:
             raise ValueError("The wall shear stress is evaluated in a vector DG0 space only")
-        n = ufl.FacetNormal(u.function_space.mesh)
-        sigma_viscous = cauchy_stress(u, 0.0, mu_f)
+        N = ufl.FacetNormal(u.function_space.mesh)
+        if d is None:
+            grad_u, n = ufl.grad(u), N
+        else:
+            F_inv = ufl.inv(ufl.Identity(len(u)) + ufl.grad(d))
+            grad_u = ufl.grad(u) * F_inv
+            n = F_inv.T * N / ufl.sqrt(ufl.inner(F_inv.T * N, F_inv.T * N))
+        sigma_viscous = mu_f * (grad_u + grad_u.T)
         self._interpolator = InterpolateDG(
             wall_shear_stress(sigma_viscous, n), V_sub, entity_map, cells
         )
@@ -288,7 +303,8 @@ def compute_hemodynamics(
     comm: MPI.Comm = MPI.COMM_WORLD,
 ) -> dict[str, float]:
     """Write the WSS of each selected step and the hemodynamic indices over them, on the fluid-solid interface
-    (facet tag ``fsi``, a tag or a list), from the velocity on the reference mesh. Returns timings [s]."""
+    (facet tag ``fsi``, a tag or a list). The WSS is that of the deformed wall, from the velocity and the
+    displacement; a run without displacement gives the WSS of the undeformed wall. Returns timings [s]."""
     timings = {"setup": -time.perf_counter()}
     prm = read_parameters(paths.parameters)
     run = FSIOutput(paths.inputs, comm)
@@ -299,8 +315,12 @@ def compute_hemodynamics(
     wall, entity_map = wall_submesh(run.mesh, run.facet_tags, wall_tags)
 
     v = dolfinx.fem.Function(run.function_space(3), name="velocity")
+    deformed = all("displacement" in f.point_data_names for f in run.files)
+    d = dolfinx.fem.Function(run.function_space(3), name="displacement") if deformed else None
+    if not deformed and comm.rank == 0:
+        print("No displacement in the run: WSS on the undeformed wall", flush=True)
     V_wss = dolfinx.fem.functionspace(wall, ("DG", 0, (3,)))
-    stress = Stress(v, V_wss, prm.mu_f, entity_map, cells=run.cell_tags.find(prm.fluid_tag))
+    stress = Stress(v, V_wss, prm.mu_f, entity_map, cells=run.cell_tags.find(prm.fluid_tag), d=d)
     indices = HemodynamicIndices(V_wss)
 
     if comm.rank == 0:
@@ -315,6 +335,8 @@ def compute_hemodynamics(
     for k, step in enumerate(steps):
         t0 = time.perf_counter()
         run.read("velocity", step, v)
+        if d is not None:
+            run.read("displacement", step, d)
         t1 = time.perf_counter()
         tau = stress()
         indices.add(tau, step.time)

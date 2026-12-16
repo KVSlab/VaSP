@@ -95,12 +95,15 @@ def test_stress():
         )
         V_sub = dolfinx.fem.functionspace(submesh, ("DG", 0, (3,)))
         stress = Stress(u, V_sub, mu, entity_map)
+        # The deformed-wall path with no deformation (a static geometry) must give the same
+        stress_static = Stress(u, V_sub, mu, entity_map, d=dolfinx.fem.Function(u.function_space))
         normals = _unit_cube_outward_normal(submesh)
 
         for A in (A0, -2.5 * A0.T):
             u.interpolate(lambda x: A @ x)
             tau = stress()
             assert tau is stress.tau
+            np.testing.assert_allclose(stress_static().x.array, tau.x.array, atol=1e-12)
 
             sigma = mu * (A + A.T)
             F_exact = -normals @ sigma  # sigma is symmetric
@@ -109,6 +112,40 @@ def test_stress():
             np.testing.assert_allclose(
                 values, np.broadcast_to(Ft_exact[:, None, :], values.shape), atol=1e-12
             )
+
+
+@pytest.mark.parametrize("wall", [
+    "deformed",
+    pytest.param("undeformed", marks=pytest.mark.xfail(
+        strict=True, reason="the WSS of the undeformed wall (#247/#248, v1.1) ignores the deformation")),
+])
+def test_stress_on_deformed_wall(wall):
+    """With an affine displacement d = B X, F = I + B is constant, and with u = A X so are the velocity gradient
+    A F^-1 of the deformed configuration and the deformed normal F^-T N / |F^-T N| (Nanson) on each face of the
+    unit cube. The WSS of the deformed wall is then known in closed form. The WSS of the undeformed wall, which
+    uses A and N, misses it by the order of |B| (here by up to 20% of the WSS)."""
+    mu = 3.5
+    A = np.array([[0.3, -1.2, 0.7], [2.0, 0.1, -0.4], [-0.8, 1.5, 0.6]])
+    B = np.array([[0.1, 0.05, -0.08], [0.02, -0.12, 0.06], [0.07, 0.03, 0.09]])
+    F_inv = np.linalg.inv(np.eye(3) + B)
+    G = A @ F_inv
+    sigma = mu * (G + G.T)
+
+    for cell_type in _CELL_TYPES:
+        domain, submesh, entity_map = _unit_cube_boundary(cell_type)
+        V = dolfinx.fem.functionspace(domain, ("Lagrange", 2, (3,)))
+        u, d = dolfinx.fem.Function(V), dolfinx.fem.Function(V)
+        u.interpolate(lambda x: A @ x)
+        d.interpolate(lambda x: B @ x)
+        V_sub = dolfinx.fem.functionspace(submesh, ("DG", 0, (3,)))
+        tau = Stress(u, V_sub, mu, entity_map, d=d if wall == "deformed" else None)()
+
+        n = _unit_cube_outward_normal(submesh) @ F_inv  # rows F^-T N
+        n /= np.linalg.norm(n, axis=1)[:, None]
+        F = -n @ sigma  # sigma is symmetric
+        expected = F - np.sum(F * n, axis=1)[:, None] * n
+        values = _cell_values(tau)[:, 0]
+        np.testing.assert_allclose(values, expected, atol=1e-12)
 
 
 def test_stress_space_must_be_dg0():
@@ -246,9 +283,10 @@ def test_stress_on_interior_facets():
         Stress(u, V_sub, mu, entity_map)
 
 
-def write_poiseuille_run(source: Path, folder: Path, amplitudes, times, R: float, U: float) -> None:
+def write_poiseuille_run(source: Path, folder: Path, amplitudes, times, R: float, U: float,
+                         B: npt.NDArray[np.float64] | None = None) -> None:
     """A run folder on the mesh of ``source`` with Poiseuille flow along y, v = c U (1 - r^2 / R^2) with c from
-    ``amplitudes`` at ``times``, in the fluid cells."""
+    ``amplitudes`` at ``times``, in the fluid cells, and with ``B`` the displacement d = B X at every step."""
     import io4dolfinx
     from mpi4py import MPI
 
@@ -268,10 +306,14 @@ def write_poiseuille_run(source: Path, folder: Path, amplitudes, times, R: float
     x = mesh.geometry.x
     profile = np.zeros_like(x)
     profile[:, 1] = U * (1 - (x[:, 0] ** 2 + x[:, 2] ** 2) / R**2)
+    d = dolfinx.fem.Function(v.function_space, name="displacement")
+    if B is not None:
+        d.x.array[:] = (x @ B.T).ravel()
     for c, t in zip(amplitudes, times):
         v.x.array[:] = (c * profile).ravel()
-        io4dolfinx.write_point_data(path, v, time=t, mode=io4dolfinx.FileMode.append, backend_args=None,
-                                    backend="vtkhdf")
+        for f in (v, d) if B is not None else (v,):
+            io4dolfinx.write_point_data(path, f, time=t, mode=io4dolfinx.FileMode.append, backend_args=None,
+                                        backend="vtkhdf")
 
 
 def read_wall_values(path: Path, name: str, step: int = 0):
@@ -283,18 +325,24 @@ def read_wall_values(path: Path, name: str, step: int = 0):
         return f.read_cell_data(name, step), f.points()[connectivity[offsets[:-1, None] + np.arange(3)]]
 
 
-def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path):
+@pytest.mark.parametrize("displacement", ["none", "zero", "affine"])
+def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path, displacement):
     """Poiseuille flow along y in the cylinder. P2 holds it exactly, so the WSS of each wall triangle is that of
     the exact gradient at its midpoint with its normal, and about 2 mu U / R in the flow direction. With the
-    amplitude reversing in time, OSI is the same closed form everywhere."""
+    amplitude reversing in time, OSI is the same closed form everywhere. A run without displacement, or with a
+    zero one, gives the WSS of the undeformed wall. An affine displacement d = B X keeps the wall triangles flat
+    and the WSS linear on them, so the midpoint value is exact with grad(v) F^-1 and the normal F^-T N/|F^-T N|."""
     from mpi4py import MPI
 
     from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import main
 
     R, U, mu = 0.5e-3, 0.2, 3.5e-3
     amplitudes, times = np.array([1.0, 0.5, -0.25]), np.array([0.001, 0.002, 0.004])
-    folder = shared_tmp_path / "poiseuille"
-    write_poiseuille_run(cylinder_run / "fsi.vtkhdf", folder, amplitudes, times, R, U)
+    B = {"none": None, "zero": np.zeros((3, 3)),
+         "affine": np.array([[0.1, 0.05, -0.08], [0.02, -0.12, 0.06], [0.07, 0.03, 0.09]])}[displacement]
+    F_inv = np.linalg.inv(np.eye(3) + (B if B is not None else 0))
+    folder = shared_tmp_path / f"poiseuille_{displacement}"
+    write_poiseuille_run(cylinder_run / "fsi.vtkhdf", folder, amplitudes, times, R, U, B)
     main(["--folder", str(folder)])
 
     if MPI.COMM_WORLD.rank == 0:
@@ -305,13 +353,18 @@ def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path):
         n = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         n /= np.linalg.norm(n, axis=1)[:, None]
         n *= np.sign(n[:, 0] * midpoint[:, 0] + n[:, 2] * midpoint[:, 2])[:, None]  # out of the fluid
-        g = -2 * U / R**2 * midpoint * [1, 0, 1]  # grad v = e_y g^T
-        F = -mu * (np.outer(np.ones(len(n)), [0, 1, 0]) * np.sum(g * n, axis=1)[:, None] + g * n[:, 1:2])
+        n = n @ F_inv  # F^-T N, the deformed normal
+        n /= np.linalg.norm(n, axis=1)[:, None]
+        g = -2 * U / R**2 * midpoint * [1, 0, 1]  # grad v = e_y g^T, on the undeformed mesh
+        grad_v = np.einsum("i,kj->kij", [0.0, 1.0, 0.0], g) @ F_inv
+        F = -mu * np.einsum("kij,kj->ki", grad_v + grad_v.transpose(0, 2, 1), n)
         expected = F - np.sum(F * n, axis=1)[:, None] * n
         np.testing.assert_allclose(wss, expected, atol=1e-10 * mu * U / R)
-        area = 0.5 * np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
-        mean_wss = np.sum(wss * area[:, None], axis=0) / area.sum()
-        np.testing.assert_allclose(mean_wss, [0, 2 * mu * U / R, 0], rtol=0.05, atol=0.002 * mu * U / R)
+        if B is None or not B.any():
+            area = 0.5 * np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
+                                        axis=1)
+            mean_wss = np.sum(wss * area[:, None], axis=0) / area.sum()
+            np.testing.assert_allclose(mean_wss, [0, 2 * mu * U / R, 0], rtol=0.05, atol=0.002 * mu * U / R)
 
         tawss, _ = read_wall_values(output / "hemodynamic_indices.vtkhdf", "TAWSS")
         osi, _ = read_wall_values(output / "hemodynamic_indices.vtkhdf", "OSI")

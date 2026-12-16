@@ -69,7 +69,22 @@ The wall is the fluid–solid interface: the facets tagged `fsi` in `parameters.
 At each selected step, the wall shear stress is the tangential part of the viscous traction of the velocity,
 evaluated on the fluid side of each wall triangle at its midpoint (a DG0 vector field on the wall). It is
 interpolated directly onto the wall, with no projection and no linear solve. The pressure is left out, since it
-only adds to the normal traction. The wall is the reference (undeformed) one.
+only adds to the normal traction.
+
+The wall is the deformed one, at the displacement $\mathbf{d}$ of the step. With
+$\mathbf{F} = \mathbf{I} + \nabla \mathbf{d}$, the velocity gradient on the deformed wall is
+$\nabla \mathbf{u} \, \mathbf{F}^{-1}$, and its normal follows from the reference normal $\mathbf{N}$ by Nanson's
+formula, $\mathbf{n} = \mathbf{F}^{-T} \mathbf{N} / |\mathbf{F}^{-T} \mathbf{N}|$. Then
+$\boldsymbol{\sigma} = \mu (\mathbf{G} + \mathbf{G}^T)$ with $\mathbf{G} = \nabla \mathbf{u} \, \mathbf{F}^{-1}$,
+the traction is $\mathbf{t} = -\boldsymbol{\sigma} \mathbf{n}$, and the WSS is
+$\mathbf{t} - (\mathbf{t} \cdot \mathbf{n}) \mathbf{n}$. If the run has no `displacement`, the tool says so and uses
+the reference wall ($\mathbf{F} = \mathbf{I}$). The values are tractions on the deformed wall, but the output
+is written on the reference triangles.
+
+The midpoint value is the average over the triangle where the WSS is linear on it, as it is for a P2 velocity on
+an undeformed, straight wall (or one moved by an affine displacement). Otherwise, on the deformed wall, $\mathbf{F}^{-1}$ and the normal vary over the triangle, the
+WSS is not linear there, and the midpoint value is an approximation of the average. The legacy
+`vasp-compute-hemo` used the reference wall: on a deformed wall its WSS is off by the order of the strain.
 
 The indices are the time averages over the selected steps of VaMPy's definitions: TAWSS, OSI, RRT, ECAP and
 TWSSG. The averages use the trapezoidal rule, so the steps don't have to be equally spaced. Where the
