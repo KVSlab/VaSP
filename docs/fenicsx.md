@@ -89,7 +89,11 @@ WSS is not linear there, and the midpoint value is an approximation of the avera
 The indices are the time averages over the selected steps of VaMPy's definitions: TAWSS, OSI, RRT, ECAP and
 TWSSG. The averages use the trapezoidal rule, so the steps don't have to be equally spaced. Where the
 denominator of OSI, RRT or ECAP is zero, the index is 0. These are deliberate changes from the legacy
-`vasp-compute-hemo`, so its values differ slightly.
+`vasp-compute-hemo`, so its values differ slightly: it took the plain mean of the steps, added the WSS of the
+first step over the time step to TWSSG, and gave NaN where the WSS is zero.
+`tests/fenicsx/test_hemodynamic_indices_regression.py` checks the indices against closed-form values for WSS that
+varies linearly between steps, where the trapezoidal rule is exact, and `tests/test_hemodynamic_indices_v11.py` runs
+the same cases on the legacy tool, which fails them.
 
 Output, in `<run>/postprocessing/`, as cell data on the wall triangles:
 
