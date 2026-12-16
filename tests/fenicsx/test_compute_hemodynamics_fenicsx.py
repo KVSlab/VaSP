@@ -3,6 +3,7 @@
 import dolfinx
 import numpy as np
 import numpy.typing as npt
+import pytest
 import ufl
 
 from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import (
@@ -199,3 +200,36 @@ def test_hemodynamic_indices_zero_wall_shear_stress():
         np.testing.assert_allclose(computed[name].x.array[:num_zero], 0.0, atol=1e-14)
         np.testing.assert_allclose(computed[name].x.array[num_zero:], value, rtol=1e-12)
     np.testing.assert_allclose(computed["TWSSG"].x.array[:num_zero], 0.0, atol=1e-14)
+
+
+def test_stress_on_interior_facets():
+    """On the interior facets x = 1/2 of a unit cube, the wall shear stress of either side, with that side's
+    gradient and outward normal. u = A x on the left and A x + (x_0 - 1/2) c on the right."""
+    from mpi4py import MPI
+
+    mu = 2.0
+    A = np.array([[0.3, -1.2, 0.7], [2.0, 0.1, -0.4], [-0.8, 1.5, 0.6]])
+    c = np.array([0.5, -2.0, 1.0])
+    domain = dolfinx.mesh.create_unit_cube(MPI.COMM_WORLD, 4, 4, 4)
+    tdim = domain.topology.dim
+    domain.topology.create_connectivity(tdim - 1, tdim)
+    num_owned = domain.topology.index_map(tdim - 1).size_local
+    facets = dolfinx.mesh.locate_entities(domain, tdim - 1, lambda x: np.isclose(x[0], 0.5))
+    submesh, entity_map = dolfinx.mesh.create_submesh(domain, tdim - 1, facets[facets < num_owned])[:2]
+    num_cells = domain.topology.index_map(tdim).size_local + domain.topology.index_map(tdim).num_ghosts
+    midpoints = dolfinx.mesh.compute_midpoints(domain, tdim, np.arange(num_cells, dtype=np.int32))
+    left = np.flatnonzero(midpoints[:, 0] < 0.5).astype(np.int32)
+    right = np.flatnonzero(midpoints[:, 0] > 0.5).astype(np.int32)
+
+    u = dolfinx.fem.Function(dolfinx.fem.functionspace(domain, ("Lagrange", 2, (3,))))
+    u.interpolate(lambda x: A @ x + np.maximum(x[0] - 0.5, 0.0) * c[:, None])
+    V_sub = dolfinx.fem.functionspace(submesh, ("DG", 0, (3,)))
+    e0 = np.array([1.0, 0, 0])
+    for cells, grad, n in ((left, A, e0), (right, A + np.outer(c, e0), -e0)):
+        tau = Stress(u, V_sub, mu, entity_map, cells)()
+        F = -mu * (grad + grad.T) @ n
+        expected = F - (F @ n) * n
+        np.testing.assert_allclose(tau.x.array.reshape(-1, 3), np.broadcast_to(expected, (len(tau.x.array) // 3, 3)),
+                                   atol=1e-12)
+    with pytest.raises(ValueError, match="both cells"):
+        Stress(u, V_sub, mu, entity_map)

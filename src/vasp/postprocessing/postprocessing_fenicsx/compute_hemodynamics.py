@@ -9,37 +9,73 @@ from fenicsx_compat.mesh import submesh_to_parent
 import ufl
 
 
+def facet_integration_entities(
+    topology: dolfinx.mesh.Topology,
+    facets: npt.NDArray[np.int32],
+    cells: npt.NDArray[np.int32] | None = None,
+) -> npt.NDArray[np.int32]:
+    """The (cell, local facet) pair of each facet, shape (len(facets), 2).
+
+    The cell is the facet's only cell, or with ``cells`` given, its cell among ``cells``, which is needed
+    for interior facets such as a fluid-solid interface.
+    """
+    tdim = topology.dim
+    topology.create_connectivity(tdim - 1, tdim)
+    topology.create_connectivity(tdim, tdim - 1)
+    f2c = topology.connectivity(tdim - 1, tdim)
+    c2f = topology.connectivity(tdim, tdim - 1)
+    cell_map = topology.index_map(tdim)
+    allowed = np.ones(cell_map.size_local + cell_map.num_ghosts, dtype=bool)
+    if cells is not None:
+        allowed[:] = False
+        allowed[cells] = True
+
+    facets = np.asarray(facets, dtype=np.int32)
+    first = f2c.offsets[facets]
+    num_cells = f2c.offsets[facets + 1] - first
+    c0 = f2c.array[first]
+    c1 = np.where(num_cells == 2, f2c.array[np.minimum(first + 1, len(f2c.array) - 1)], -1)
+    in0, in1 = allowed[c0], (c1 >= 0) & allowed[np.maximum(c1, 0)]
+    if np.any(in0 & in1):
+        raise ValueError("Facets with both cells allowed: pass the cells of one side")
+    if np.any(~in0 & ~in1):
+        raise ValueError("Facets with no allowed cell")
+    cell = np.where(in0, c0, c1).astype(np.int32)
+
+    facets_per_cell = c2f.offsets[1] - c2f.offsets[0]
+    cell_facets = c2f.array.reshape(-1, facets_per_cell)[cell]
+    local = np.argmax(cell_facets == facets[:, None], axis=1).astype(np.int32)
+    return np.column_stack([cell, local])
+
+
 class InterpolateDG:
-    """Interpolate a function from a DG function space to a subspace."""
+    """Interpolate an expression on a mesh into a space on a facet submesh of it.
+
+    Each submesh cell takes the expression from one cell of its parent facet: see
+    :py:func:`facet_integration_entities` for ``cells``.
+    """
 
     def __init__(
         self,
         expr: dolfinx.fem.Expression,
         V_sub: dolfinx.fem.FunctionSpace,
         entity_map: dolfinx.mesh.EntityMap,
+        cells: npt.NDArray[np.int32] | None = None,
     ):
         self.V_sub = V_sub
         self.entity_map = entity_map
 
         assert V_sub.mesh.topology == entity_map.sub_topology
         parent_facets = submesh_to_parent(entity_map)
-        exterior_facet_indices = dolfinx.mesh.exterior_facet_indices(
-            entity_map.topology
-        )
         sub_facets = np.arange(len(parent_facets), dtype=np.int32)
-        assert np.isin(parent_facets, exterior_facet_indices).all()
-        assert len(parent_facets) == len(exterior_facet_indices)
         domains = ufl.domain.extract_domains(expr)
         assert len(domains) == 1, "Expression must be defined on a single domain"
         domain = domains[0].ufl_cargo()
 
         assert domain.topology == entity_map.topology._cpp_object
-
-        interpolation_entities = dolfinx.fem.compute_integration_domains(
-            dolfinx.fem.IntegralType.exterior_facet,
-            dolfinx.mesh.Topology(domain.topology),
-            exterior_facet_indices,
-        ).reshape(-1, 2)
+        interpolation_entities = facet_integration_entities(
+            dolfinx.mesh.Topology(domain.topology), parent_facets, cells
+        )
         self._interpolator = SurfaceSubmeshInterpolation(
             expr, V_sub, sub_facets, interpolation_entities
         )
@@ -83,6 +119,7 @@ class Stress:
         mu_f: Dynamic viscosity
         entity_map: Entity map from :py:func:`dolfinx.mesh.create_submesh` relating the submesh
             of ``V_sub`` to the mesh of ``u``
+        cells: The fluid cells, needed where the submesh facets are interior facets of the mesh of ``u``
     """
 
     def __init__(
@@ -91,11 +128,12 @@ class Stress:
         V_sub: dolfinx.fem.FunctionSpace,
         mu_f: float | dolfinx.fem.Constant,
         entity_map: dolfinx.mesh.EntityMap,
+        cells: npt.NDArray[np.int32] | None = None,
     ):
         n = ufl.FacetNormal(u.function_space.mesh)
         sigma_viscous = cauchy_stress(u, 0.0, mu_f)
         self._interpolator = InterpolateDG(
-            wall_shear_stress(sigma_viscous, n), V_sub, entity_map
+            wall_shear_stress(sigma_viscous, n), V_sub, entity_map, cells
         )
         self._tau = dolfinx.fem.Function(V_sub, name="WSS")
 
