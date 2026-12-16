@@ -291,7 +291,8 @@ away.
 
 `d`, `v` and `p` are read from the run, on the solid (`d`) or the fluid (`v`, `p`) unless `--domain` says
 otherwise. `strain` and `stress` are the `GreenLagrangeStrain` and `TrueStress` that `vaspx-compute-stress` wrote
-(`<output>/stress_strain.vtkhdf`, or `--stress-strain`). Restarted runs read as one series, but the selected steps
+(`<output>/stress_strain.vtkhdf`, or `--stress-strain`), one value per cell: for them, read "cell" for "node"
+here, and the output is cell data. Restarted runs read as one series, but the selected steps
 must be equally spaced.
 
 | Option | Default | Meaning |

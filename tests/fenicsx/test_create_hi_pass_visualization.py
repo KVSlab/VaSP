@@ -65,9 +65,14 @@ def tone_run(cylinder_run, tmp_path_factory) -> Path:
     return folder
 
 
-def _read(path: Path, name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Times, points and values (steps, points, components) of point data ``name``."""
+def _read(path: Path, name: str, cells: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Times, points and values (steps, points, components) of point data ``name``; with ``cells``, of cell data,
+    with the cell midpoints (mean of the 4 corners) as points."""
     with VTKHDFFile(path) as f:
+        if cells:
+            offsets, connectivity, _ = f.cells()
+            x = f.points()[connectivity[offsets[:-1, None] - offsets[0] + np.arange(4)]].mean(axis=1)
+            return f.times, x, np.stack([f.read_cell_data(name, k) for k in range(len(f.times))])
         return f.times, f.points(), np.stack([f.read_point_data(name, k) for k in range(len(f.times))])
 
 
@@ -178,25 +183,34 @@ def test_restarted_run(tone_run, shared_tmp_path, permute_points):
 
 
 def test_strain_and_stress(tone_run, shared_tmp_path):
-    """The strain of the stress tool, filtered: filtering is linear, so the sum over the nodes of the output is
-    the filtered sum of the input, whatever their order. The principal amplitude is that of the RMS tensor."""
+    """The strain of the stress tool (one value per cell), filtered: filtering is linear, so the sum over the cells
+    of the output is the filtered sum of the input, whatever their order. The principal amplitude is that of the
+    RMS tensor. With ``points``, the series of the cell whose midpoint is nearest."""
     output = shared_tmp_path / "postprocessing"
     compute_stress_strain([tone_run / "fsi.vtkhdf"], tone_run / "parameters.json", output, end=0.08, verbose=False)
     [path] = create_hi_pass_visualization([], tone_run / "parameters.json", output, quantity="strain",
-                                          bands=[Band(25, np.inf)], amplitude=True, window=20)
+                                          bands=[Band(25, np.inf)], amplitude=True, window=20,
+                                          points=[0.0, 0.3, 0.5])
     assert path == output / "hi_pass" / "GreenLagrangeStrain_25_to_inf.vtkhdf"
-    _, _, strain = _read(output / "stress_strain.vtkhdf", "GreenLagrangeStrain")
-    times, _, filtered = _read(path, "GreenLagrangeStrain")
+    _, x_in, strain = _read(output / "stress_strain.vtkhdf", "GreenLagrangeStrain", cells=True)
+    times, x, filtered = _read(path, "GreenLagrangeStrain", cells=True)
+    assert len(x) == len(x_in)
     assert len(times) == 80 and filtered.shape[2] == 9
     sos = design_filter([Band(25, np.inf)], 1 / DT)
     np.testing.assert_allclose(filtered.sum(axis=1), filter_series(strain.sum(axis=1), sos), rtol=1e-8,
                                atol=1e-8 * np.abs(filtered.sum(axis=1)).max())
-    _, _, rms = _read(path, "GreenLagrangeStrain_amplitude")
+    _, _, rms = _read(path, "GreenLagrangeStrain_amplitude", cells=True)
     np.testing.assert_allclose(rms, moving_rms(filtered, 20), rtol=1e-12)
-    _, _, principal = _read(path, "MaxPrincipalStrain_amplitude")
+    _, _, principal = _read(path, "MaxPrincipalStrain_amplitude", cells=True)
     np.testing.assert_allclose(principal[:, :, 0], np.linalg.eigvalsh(rms.reshape(rms.shape[:2] + (3, 3)))[..., -1],
                                rtol=1e-12, atol=1e-20)
     assert np.abs(filtered).max() > 0
+    if MPI.COMM_WORLD.rank == 0:
+        node = np.loadtxt(path.parent / "GreenLagrangeStrain_points.csv", delimiter=",", skiprows=1)
+        cell = np.argmin(np.linalg.norm(x_in - [0.0, 0.3, 0.5], axis=1))
+        np.testing.assert_allclose(node[4:7], x_in[cell], rtol=1e-12)
+        trace = np.loadtxt(path.parent / "GreenLagrangeStrain_25_to_inf_point_0.csv", delimiter=",", skiprows=1)
+        np.testing.assert_allclose(trace[:, 1:10], strain[:, cell], rtol=1e-12, atol=1e-20)
 
 
 def test_errors(tone_run, shared_tmp_path):

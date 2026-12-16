@@ -18,10 +18,12 @@ from vasp.postprocessing.vtkhdf import Step, VTKHDFFile, match_points, select_st
 
 
 class FSIOutput:
-    """The mesh and tags of the first of ``inputs``, and the point data of every step read onto that mesh.
+    """The mesh and tags of the first of ``inputs``, and the point and cell data of every step read onto that
+    mesh.
 
     Point data lives at the geometry nodes, so a field is read into the space of
-    :py:func:`scifem.mesh.create_geometry_function_space`, whose dof ``i`` is geometry node ``i``.
+    :py:func:`scifem.mesh.create_geometry_function_space`, whose dof ``i`` is geometry node ``i``. Cell data is
+    read into DG0.
     """
 
     def __init__(self, inputs: Sequence[str | Path], comm: MPI.Comm = MPI.COMM_WORLD):
@@ -33,6 +35,7 @@ class FSIOutput:
         self._rows = [np.asarray(self.mesh.geometry.input_global_indices, dtype=np.int64)]
         for f in self.files[1:]:
             self._rows.append(match_points(self.mesh.geometry.x, f.points()))
+        self._cell_rows: dict[int, npt.NDArray[np.int64]] = {}
 
     # Read on first use, so that files without tags (the output of other tools) can be read too. Collective:
     # first use must be on every rank
@@ -63,3 +66,19 @@ class FSIOutput:
         :py:func:`dolfinx.mesh.create_submesh`)."""
         rows = self._rows[step.file] if nodes is None else self._rows[step.file][nodes]
         u.x.array[:] = self.files[step.file].read_point_data(name, step.index, rows).ravel()
+
+    def read_cells(self, name: str, step: Step, u: dolfinx.fem.Function) -> None:
+        """Read cell data ``name`` at ``step`` into ``u``, a DG0 function on the run's mesh."""
+        if step.file not in self._cell_rows:
+            # Cells are matched by the mean of their nodes, which the file and the mesh share
+            f, tdim = self.files[step.file], self.mesh.topology.dim
+            offsets, connectivity, _ = f.cells()
+            file_means = (np.add.reduceat(f.points()[connectivity], offsets[:-1] - offsets[0], axis=0)
+                          / np.diff(offsets)[:, None])
+            num_cells = self.mesh.topology.index_map(tdim).size_local + self.mesh.topology.index_map(tdim).num_ghosts
+            means = self.mesh.geometry.x[self.mesh.geometry.dofmap[:num_cells]].mean(axis=1)
+            self._cell_rows[step.file] = match_points(means, file_means)
+        dofs = u.function_space.dofmap.list[:len(self._cell_rows[step.file]), 0]
+        bs = u.function_space.dofmap.bs
+        values = self.files[step.file].read_cell_data(name, step.index, self._cell_rows[step.file])
+        u.x.array.reshape(-1, bs)[dofs] = values.reshape(len(dofs), bs)

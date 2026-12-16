@@ -9,9 +9,10 @@ ranks by node: each rank reads its nodes at every selected step, filters them an
 or largest eigenvalue (tensors), and the percentiles of that over the nodes at each step go to a CSV file.
 With ``--points``, the raw and filtered time series at the nodes nearest the given points go to CSV files too.
 
-The fields are read from the run (``d``, ``v``, ``p``) or from the output of ``vaspx-compute-stress``
-(``strain``, ``stress``). Filter transients and the cut-short RMS window make the first and last steps less
-reliable: select a window with some margin around the time of interest.
+The fields are read from the run (``d``, ``v``, ``p``, at the nodes) or from the output of
+``vaspx-compute-stress`` (``strain``, ``stress``, one value per cell: there "node" below means cell). Filter
+transients and the cut-short RMS window make the first and last steps less reliable: select a window with some
+margin around the time of interest.
 """
 from __future__ import annotations
 
@@ -81,13 +82,23 @@ def _magnitude(quantity: Quantity, rms: npt.NDArray[np.float64]) -> tuple[str, n
     return f"{quantity.principal}_amplitude", np.linalg.eigvalsh(tensors)[..., -1]
 
 
+def _dof_positions(space: dolfinx.fem.FunctionSpace) -> npt.NDArray[np.floating]:
+    """The position of each owned dof (block) of a geometry space (its node) or of DG0 (its cell midpoint)."""
+    num_owned = space.dofmap.index_map.size_local
+    if space.ufl_element().embedded_superdegree > 0:
+        return space.mesh.geometry.x[:num_owned]  # the dofs of a geometry space are the mesh nodes
+    cells = np.arange(num_owned, dtype=np.int32)
+    x = np.empty((num_owned, 3))
+    x[space.dofmap.list[cells, 0]] = dolfinx.mesh.compute_midpoints(space.mesh, space.mesh.topology.dim, cells)
+    return x
+
+
 class PointTraces:
     """The time series at the owned node nearest each of ``points``, over all ranks."""
 
     def __init__(self, space: dolfinx.fem.FunctionSpace, points: npt.ArrayLike, comm: MPI.Comm):
         self.comm, self.points = comm, np.reshape(np.asarray(points, dtype=np.float64), (-1, 3))
-        # The dofs of a geometry space are the mesh nodes
-        x = space.mesh.geometry.x[:space.dofmap.index_map.size_local]
+        x = _dof_positions(space)
         if len(x):
             distance, self.local = cKDTree(x).query(self.points)
         else:
@@ -175,17 +186,26 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
             raise ValueError(f"Unknown domain '{domain}'; choose from {list(domain_tags)}")
         run, tags = FSIOutput(inputs, comm), domain_tags[domain]
     mesh, nodes = _domain_mesh(run, tags)
+    cell_data = q.domain is None
     steps = run.select_steps(start, end, stride)
     times = np.array([s.time for s in steps])
     fs = sampling_frequency(times)
     groups = [list(bands)] if multiband else [[b] for b in bands]
     filters = [design_filter(group, fs, order) for group in groups]  # check the bands before reading
 
-    space = run.function_space(q.value_size, mesh)
+    def function_space(size: int) -> dolfinx.fem.FunctionSpace:
+        if cell_data:
+            return dolfinx.fem.functionspace(mesh, ("DG", 0, (size,)) if size > 1 else ("DG", 0))
+        return run.function_space(size, mesh)
+
+    space = function_space(q.value_size)
     u = dolfinx.fem.Function(space, name=q.field)
     data = np.empty((len(steps), len(u.x.array)))
     for k, step in enumerate(steps):
-        run.read(q.field, step, u, nodes)
+        if cell_data:
+            run.read_cells(q.field, step, u)
+        else:
+            run.read(q.field, step, u, nodes)
         data[k] = u.x.array
     run.close()
     log(f"Read {len(steps)} steps from t = {times[0]:g} to {times[-1]:g} ({fs:g} Hz) in "
@@ -214,8 +234,7 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
             name, magnitude = _magnitude(q, rms)
             if q.value_size > 1:
                 functions.append((dolfinx.fem.Function(space, name=f"{q.field}_amplitude"), rms))
-            scalar_space = run.function_space(1, mesh)
-            functions.append((dolfinx.fem.Function(scalar_space, name=name), magnitude))
+            functions.append((dolfinx.fem.Function(function_space(1), name=name), magnitude))
         log(f"{stem}: filtered in {time.perf_counter() - tic:.2f} s")
 
         tic = time.perf_counter()
@@ -224,8 +243,9 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
         for k, t in enumerate(times):
             for f, values in functions:
                 f.x.array[:] = values[k]
-                io4dolfinx.write_point_data(path, f, time=t, mode=io4dolfinx.FileMode.append,
-                                            backend_args=backend_args, backend="vtkhdf")
+                write = io4dolfinx.write_cell_data if cell_data else io4dolfinx.write_point_data
+                write(path, f, time=t, mode=io4dolfinx.FileMode.append, backend_args=backend_args,
+                      backend="vtkhdf")
             if amplitude:
                 owned = comm.gather(magnitude[k, :num_owned], root=0)
                 if owned is not None:  # rank 0
