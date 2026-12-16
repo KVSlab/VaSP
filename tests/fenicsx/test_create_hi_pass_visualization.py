@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Tests of vaspx-create-hi-pass-viz, on a run of two tones written by io4dolfinx on the cylinder mesh."""
 import shutil
 from pathlib import Path

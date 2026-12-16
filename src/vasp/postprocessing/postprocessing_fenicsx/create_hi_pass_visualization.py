@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Filter a field of an FSI run in time at every node, to show where in the geometry the content of a frequency
 band (flow instability, wall vibration) is (``vaspx-create-hi-pass-viz``).
 

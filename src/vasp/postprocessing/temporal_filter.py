@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Filtering of time series in time, with numpy and scipy only: Butterworth band filters applied forward and
 backward (zero phase), and a moving root-mean-square amplitude.
 

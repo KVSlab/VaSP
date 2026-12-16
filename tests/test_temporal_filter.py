@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Tests of the time filters of the hi-pass tool. numpy and scipy only, so they run in both environments."""
 import numpy as np
 import pytest
