@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Write the fluid and solid fields of an FSI run on the fluid and solid submeshes, as VTKHDF files for ParaView.
 
 The legacy chain needed ``vasp-refine-mesh``, ``vasp-separate-mesh`` and ``vasp-create-hdf5`` first. Here the

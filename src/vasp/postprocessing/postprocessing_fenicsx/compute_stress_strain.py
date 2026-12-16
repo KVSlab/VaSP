@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Stress and strain in the solid of an FSI run (``vaspx-compute-stress``).
 
 At each selected step, from the displacement ``d`` with ``F = I + grad d``, on the solid cells:
