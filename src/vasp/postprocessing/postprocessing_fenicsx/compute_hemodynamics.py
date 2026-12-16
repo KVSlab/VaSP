@@ -1,12 +1,27 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Copyright (c) 2026 Simula Research Laboratory
 """Wall shear stress and hemodynamic indices in dolfinx."""
+import argparse
+import time
+from typing import Sequence
+
 import dolfinx
+import io4dolfinx
 import numpy as np
 import numpy.typing as npt
 from scifem.interpolation import SurfaceSubmeshInterpolation
 from fenicsx_compat.mesh import submesh_to_parent
 import ufl
+from mpi4py import MPI
+
+from vasp.postprocessing.fsi_run import (
+    RunPaths,
+    add_run_arguments,
+    add_time_arguments,
+    read_parameters,
+    resolve_run_paths,
+)
+from vasp.postprocessing.postprocessing_fenicsx.fsi_output import FSIOutput
 
 
 def facet_integration_entities(
@@ -57,7 +72,7 @@ class InterpolateDG:
 
     def __init__(
         self,
-        expr: dolfinx.fem.Expression,
+        expr: ufl.core.expr.Expr,
         V_sub: dolfinx.fem.FunctionSpace,
         entity_map: dolfinx.mesh.EntityMap,
         cells: npt.NDArray[np.int32] | None = None,
@@ -70,7 +85,7 @@ class InterpolateDG:
         sub_facets = np.arange(len(parent_facets), dtype=np.int32)
         domains = ufl.domain.extract_domains(expr)
         assert len(domains) == 1, "Expression must be defined on a single domain"
-        domain = domains[0].ufl_cargo()
+        domain = domains[0].ufl_cargo()  # type: ignore[attr-defined]
 
         assert domain.topology == entity_map.topology._cpp_object
         interpolation_entities = facet_integration_entities(
@@ -248,3 +263,94 @@ class HemodynamicIndices:
             indices[name] = dolfinx.fem.Function(self._Q, name=name)
             indices[name].x.array[:] = value
         return indices
+
+
+def wall_submesh(
+    mesh: dolfinx.mesh.Mesh, facet_tags: dolfinx.mesh.MeshTags, wall_tags: Sequence[int]
+) -> tuple[dolfinx.mesh.Mesh, dolfinx.mesh.EntityMap]:
+    """The owned facets tagged with any of ``wall_tags``, as a submesh."""
+    fdim = mesh.topology.dim - 1
+    facets = np.unique(np.hstack([facet_tags.find(tag) for tag in wall_tags])).astype(np.int32)
+    facets = facets[facets < mesh.topology.index_map(fdim).size_local]
+    submesh, entity_map = dolfinx.mesh.create_submesh(mesh, fdim, facets)[:2]
+    return submesh, entity_map
+
+
+def compute_hemodynamics(
+    paths: RunPaths,
+    start: float | None = None,
+    end: float | None = None,
+    stride: int = 1,
+    save_wss: bool = True,
+    comm: MPI.Comm = MPI.COMM_WORLD,
+) -> dict[str, float]:
+    """Write the WSS of each selected step and the hemodynamic indices over them, on the fluid-solid interface
+    (facet tag ``fsi``, a tag or a list), from the velocity on the reference mesh. Returns timings [s]."""
+    timings = {"setup": -time.perf_counter()}
+    prm = read_parameters(paths.parameters)
+    run = FSIOutput(paths.inputs, comm)
+    steps = run.select_steps(start, end, stride)
+    if len(steps) < 2:
+        raise ValueError(f"{len(steps)} steps selected: at least two are needed")
+    wall_tags = np.atleast_1d(prm.facet_tags["fsi"]).astype(int)
+    wall, entity_map = wall_submesh(run.mesh, run.facet_tags, wall_tags)
+
+    v = dolfinx.fem.Function(run.function_space(3), name="velocity")
+    V_wss = dolfinx.fem.functionspace(wall, ("DG", 0, (3,)))
+    stress = Stress(v, V_wss, prm.mu_f, entity_map, cells=run.cell_tags.find(prm.fluid_tag))
+    indices = HemodynamicIndices(V_wss)
+
+    if comm.rank == 0:
+        paths.output.mkdir(parents=True, exist_ok=True)
+    comm.barrier()
+    wss_path = paths.output / "wss.vtkhdf"
+    if save_wss:
+        io4dolfinx.write_mesh(wss_path, wall, time=steps[0].time, backend="vtkhdf")
+    timings["setup"] += time.perf_counter()
+
+    timings.update(read=0.0, wss=0.0, write=0.0)
+    for k, step in enumerate(steps):
+        t0 = time.perf_counter()
+        run.read("velocity", step, v)
+        t1 = time.perf_counter()
+        tau = stress()
+        indices.add(tau, step.time)
+        t2 = time.perf_counter()
+        if save_wss:
+            io4dolfinx.write_cell_data(wss_path, tau, time=step.time, mode=io4dolfinx.FileMode.append,
+                                       backend_args=None, backend="vtkhdf")
+        t3 = time.perf_counter()
+        timings["read"] += t1 - t0
+        timings["wss"] += t2 - t1
+        timings["write"] += t3 - t2
+        if comm.rank == 0 and (k % 50 == 0 or k == len(steps) - 1):
+            print(f"Step {k + 1}/{len(steps)}, t = {step.time:.6g}", flush=True)
+
+    t0 = time.perf_counter()
+    indices_path = paths.output / "hemodynamic_indices.vtkhdf"
+    io4dolfinx.write_mesh(indices_path, wall, time=steps[-1].time, backend="vtkhdf")
+    for f in indices.compute().values():
+        io4dolfinx.write_cell_data(indices_path, f, time=steps[-1].time, mode=io4dolfinx.FileMode.append,
+                                   backend_args=None, backend="vtkhdf")
+    timings["indices"] = time.perf_counter() - t0
+    run.close()
+    return timings
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Wall shear stress and hemodynamic indices (TAWSS, OSI, RRT, "
+                                                 "ECAP, TWSSG) on the fluid-solid interface.")
+    add_run_arguments(parser)
+    add_time_arguments(parser)
+    parser.add_argument("--no-wss", action="store_true", help="don't write the WSS of each step")
+    args = parser.parse_args(argv)
+    comm = MPI.COMM_WORLD
+    timings = compute_hemodynamics(resolve_run_paths(args), args.start_time, args.end_time, args.stride,
+                                   save_wss=not args.no_wss, comm=comm)
+    timings = {key: comm.allreduce(value, op=MPI.MAX) for key, value in timings.items()}
+    if comm.rank == 0:
+        print("Time [s]: " + ", ".join(f"{key} {value:.2f}" for key, value in timings.items()))
+
+
+if __name__ == "__main__":
+    main()

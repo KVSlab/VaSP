@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Copyright (c) 2026 Simula Research Laboratory
+import shutil
+from pathlib import Path
+
 import dolfinx
 import numpy as np
 import numpy.typing as npt
 import pytest
+import scifem.mesh
 import ufl
 
 from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import (
@@ -233,3 +237,78 @@ def test_stress_on_interior_facets():
                                    atol=1e-12)
     with pytest.raises(ValueError, match="both cells"):
         Stress(u, V_sub, mu, entity_map)
+
+
+def write_poiseuille_run(source: Path, folder: Path, amplitudes, times, R: float, U: float) -> None:
+    """A run folder on the mesh of ``source`` with Poiseuille flow along y, v = c U (1 - r^2 / R^2) with c from
+    ``amplitudes`` at ``times``, in the fluid cells."""
+    import io4dolfinx
+    from mpi4py import MPI
+
+    comm = MPI.COMM_WORLD
+    mesh = io4dolfinx.read_mesh(source, comm, backend="vtkhdf", time=0.001)
+    cell_tags = io4dolfinx.read_meshtags(source, mesh, "domains", backend="vtkhdf")
+    facet_tags = io4dolfinx.read_meshtags(source, mesh, "boundaries", backend="vtkhdf")
+    path = folder / "fsi.vtkhdf"
+    if comm.rank == 0:
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source.parent / "parameters.json", folder)
+    comm.barrier()
+    io4dolfinx.write_mesh(path, mesh, time=times[0], backend="vtkhdf")
+    io4dolfinx.write_meshtags(path, mesh, cell_tags, meshtag_name="domains", backend="vtkhdf")
+    io4dolfinx.write_meshtags(path, mesh, facet_tags, meshtag_name="boundaries", backend="vtkhdf")
+    v = dolfinx.fem.Function(scifem.mesh.create_geometry_function_space(mesh, 3), name="velocity")
+    x = mesh.geometry.x
+    profile = np.zeros_like(x)
+    profile[:, 1] = U * (1 - (x[:, 0] ** 2 + x[:, 2] ** 2) / R**2)
+    for c, t in zip(amplitudes, times):
+        v.x.array[:] = (c * profile).ravel()
+        io4dolfinx.write_point_data(path, v, time=t, mode=io4dolfinx.FileMode.append, backend_args=None,
+                                    backend="vtkhdf")
+
+
+def read_wall_values(path: Path, name: str, step: int = 0):
+    """Cell data ``name`` of a wall output file, and the corners of each (straight) triangle."""
+    from vasp.postprocessing.vtkhdf import VTKHDFFile
+
+    with VTKHDFFile(path) as f:
+        offsets, connectivity, _ = f.cells()
+        return f.read_cell_data(name, step), f.points()[connectivity[offsets[:-1, None] + np.arange(3)]]
+
+
+def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path):
+    """Poiseuille flow along y in the cylinder. P2 holds it exactly, so the WSS of each wall triangle is that of
+    the exact gradient at its midpoint with its normal, and about 2 mu U / R in the flow direction. With the
+    amplitude reversing in time, OSI is the same closed form everywhere."""
+    from mpi4py import MPI
+
+    from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import main
+
+    R, U, mu = 0.5e-3, 0.2, 3.5e-3
+    amplitudes, times = np.array([1.0, 0.5, -0.25]), np.array([0.001, 0.002, 0.004])
+    folder = shared_tmp_path / "poiseuille"
+    write_poiseuille_run(cylinder_run / "fsi.vtkhdf", folder, amplitudes, times, R, U)
+    main(["--folder", str(folder)])
+
+    if MPI.COMM_WORLD.rank == 0:
+        output = folder / "postprocessing"
+        wss, corners = read_wall_values(output / "wss.vtkhdf", "WSS")
+        assert len(corners) == 173  # the facets tagged fsi
+        midpoint = corners.mean(axis=1)
+        n = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        n /= np.linalg.norm(n, axis=1)[:, None]
+        n *= np.sign(n[:, 0] * midpoint[:, 0] + n[:, 2] * midpoint[:, 2])[:, None]  # out of the fluid
+        g = -2 * U / R**2 * midpoint * [1, 0, 1]  # grad v = e_y g^T
+        F = -mu * (np.outer(np.ones(len(n)), [0, 1, 0]) * np.sum(g * n, axis=1)[:, None] + g * n[:, 1:2])
+        expected = F - np.sum(F * n, axis=1)[:, None] * n
+        np.testing.assert_allclose(wss, expected, atol=1e-10 * mu * U / R)
+        area = 0.5 * np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+        mean_wss = np.sum(wss * area[:, None], axis=0) / area.sum()
+        np.testing.assert_allclose(mean_wss, [0, 2 * mu * U / R, 0], rtol=0.05, atol=0.002 * mu * U / R)
+
+        tawss, _ = read_wall_values(output / "hemodynamic_indices.vtkhdf", "TAWSS")
+        osi, _ = read_wall_values(output / "hemodynamic_indices.vtkhdf", "OSI")
+        c, dt = amplitudes, np.diff(times)
+        mean_c, mean_abs_c = [0.5 * np.sum((f[1:] + f[:-1]) * dt) / (times[-1] - times[0]) for f in (c, abs(c))]
+        np.testing.assert_allclose(tawss[:, 0], mean_abs_c * np.linalg.norm(expected, axis=1), rtol=1e-10)
+        np.testing.assert_allclose(osi, 0.5 * (1 - abs(mean_c) / mean_abs_c), rtol=1e-10)
