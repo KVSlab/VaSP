@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Tests of the FEniCSx (dolfinx) code. They are collected only where dolfinx is installed, so that the legacy
 environment, in which CI runs ``pytest tests``, skips them. Run them from the repository root with
 ``python -m pytest tests/fenicsx``, in parallel with ``mpirun -n 2 python -m pytest -o addopts="" tests/fenicsx``."""

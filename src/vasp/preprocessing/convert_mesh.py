@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Convert a legacy dolfin ``mesh.h5`` to an XDMF mesh with the meshtags ``cell_tags`` and ``facet_tags``.
 
 The output has the layout of dolfinx's ``XDMFFile.write_mesh`` and ``write_meshtags``, so that dolfinx reads it
