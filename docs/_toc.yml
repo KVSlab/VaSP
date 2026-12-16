@@ -18,6 +18,7 @@ parts:
     - file: prestress
     - file: simulation
     - file: postprocess
+    - file: fenicsx
     - file: features
 
   - caption: Tutorials
