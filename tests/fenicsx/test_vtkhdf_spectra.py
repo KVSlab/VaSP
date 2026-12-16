@@ -25,8 +25,10 @@ SPHERE = ["0", "0", "0", "0.0004"]
 
 
 def sine(name: str, x: np.ndarray, t: float) -> np.ndarray:
-    """A sine of FREQUENCY[name] Hz, with an amplitude that varies over the nodes ``x``."""
-    wave = (1 + 1e3 * np.abs(x[:, :1])) * np.sin(2 * np.pi * FREQUENCY[name] * t)
+    """A sine of FREQUENCY[name] Hz, with an amplitude that varies over the nodes ``x``. The displacement is
+    small, so that the wall the WSS is computed on stays close to the mesh."""
+    scale = 1e-6 if name == "displacement" else 1.0
+    wave = scale * (1 + 1e3 * np.abs(x[:, :1])) * np.sin(2 * np.pi * FREQUENCY[name] * t)
     return wave if name == "pressure" else wave * np.array([1.0, 0.5, 0.25])
 
 
