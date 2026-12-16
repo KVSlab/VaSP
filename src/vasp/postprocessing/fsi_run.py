@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """The run folder that the FEniCSx (``vaspx-*``) post-processing tools read: io4dolfinx VTKHDF output and
 ``parameters.json``. Pure Python, so that the h5py tools can use it without dolfinx.
 
