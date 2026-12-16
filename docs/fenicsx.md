@@ -70,7 +70,7 @@ partition of the run that wrote them.
 | `rho_f`, `mu_f` | Fluid density [kg/m³] and dynamic viscosity [Pa s] |
 | `cell_tags` | `fluid` and `solid`: the cell tag of each domain |
 | `facet_tags` | `inlet`, `outlets` (a list), `solid_ends`, `fsi` (the fluid–solid interface, a tag or a list of tags) and `outer_wall` |
-| `solid_materials` | One entry per solid cell tag: `cell_tag`, `model`, density `rho_s` [kg/m³] and the model's parameters |
+| `solid_materials` | One entry per solid cell tag: `cell_tag`, `model`, density `rho_s` [kg/m³] and the model's parameters (see {ref}`fenicsx:materials`) |
 
 For example, that of the cylinder test case:
 
@@ -117,6 +117,63 @@ Output, in `<run>/postprocessing/`, as cell data on the wall triangles:
 On the 100k aneurysm mesh (4455 wall triangles, 101 steps), the tool takes about 3.5 s on 1–8 ranks,
 start-up included. The legacy chain on the same window took 14 s for refine, separate and create-hdf5, then
 145 s for `vasp-compute-hemo` on 8 ranks.
+
+(fenicsx:compute-stress)=
+
+## Stress and strain: `vaspx-compute-stress`
+
+```console
+vaspx-compute-stress --folder <run> [--start-time T0] [--end-time T1] [--stride N]
+```
+
+computes, at every `N`-th step with `T0 <= t <= T1`, from the displacement $\mathbf{d}$ with
+$\mathbf{F} = \mathbf{I} + \nabla \mathbf{d}$, on the solid cells:
+
+| Field | |
+| --- | --- |
+| `TrueStress` | Cauchy stress $\boldsymbol{\sigma} = J^{-1} \mathbf{F} \mathbf{S} \mathbf{F}^T$, with $\mathbf{S}$ from the material of each solid cell tag |
+| `GreenLagrangeStrain` | $\mathbf{E} = (\mathbf{F}^T \mathbf{F} - \mathbf{I}) / 2$ |
+| `MaxPrincipalStress`, `MaxPrincipalStrain` | The largest eigenvalue of $\boldsymbol{\sigma}$ and of $\mathbf{E}$ |
+
+and over those steps the time averages `MaxPrincipalStress_avg` and `MaxPrincipalStrain_avg`, with the trapezoidal
+rule, so that the steps need not be evenly spaced (one step: its values). The legacy `vasp-compute-stress` took
+the plain mean over the steps instead.
+
+The fields are interpolated into DG1, the space the legacy tool projected them into: $\nabla \mathbf{d}$ of the
+P2 displacement is linear in each (straight) cell, and the stress is a function of it, evaluated at the
+vertices of each cell. The principal values are the eigenvalues at those vertices. The tool can run in parallel
+with MPI.
+
+Output, in `--output` (default `<run>/postprocessing/`):
+
+- `stress_strain.vtkhdf`: the four fields at each step, and the cell tag of each cell as cell data `domains`
+  (to pick out a material with ParaView's *Threshold*)
+- `stress_strain_avg.vtkhdf`: the two time averages, with `domains`
+
+Both are written with io4dolfinx on a copy of the solid mesh whose cells share no points, so that the DG1 fields
+are point data at its points (4 per tetrahedron) and ParaView shows them without averaging between cells. A step
+takes 4 × 20 values per solid cell, 640 bytes. For example, a run with 26,730 solid cells (of 86,699) writes
+17 MB per step, against 6.8 MB per step for its input, and takes 0.25 s per step on 1 rank and 0.1 s on 4,
+after a setup of 1 s.
+
+(fenicsx:materials)=
+
+### Material models
+
+`vasp.postprocessing.postprocessing_fenicsx.materials` holds the material models of `solid_materials`. With
+$\mathbf{C} = \mathbf{F}^T \mathbf{F}$, $J = \det \mathbf{F}$, $I_1 = \operatorname{tr} \mathbf{C}$ and
+$I_2 = (I_1^2 - \operatorname{tr}(\mathbf{C}^2)) / 2$:
+
+| `model` | Parameters | |
+| --- | --- | --- |
+| `StVenantKirchhoff` | `mu_s`, `lambda_s` | $\mathbf{S} = \lambda_s \operatorname{tr}(\mathbf{E}) \mathbf{I} + 2 \mu_s \mathbf{E}$ |
+| `NeoHookean` | `mu_s`, `lambda_s` | $W = \frac{\mu_s}{2} (I_1 - 3 - 2 \ln J) + \frac{\lambda_s}{2} (J - 1)^2$ |
+| `MooneyRivlin` | `mu_s`, `lambda_s`, `C01`, `C10`, `C11` | $W = C_{10} (\bar I_1 - 3) + C_{01} (\bar I_2 - 3) + C_{11} (\bar I_1 - 3)(\bar I_2 - 3) + \frac{K}{2} (J - 1)^2$, with $\bar I_1 = J^{-2/3} I_1$, $\bar I_2 = J^{-4/3} I_2$, $K = \lambda_s + \frac{2}{3} \mu_s$ |
+| `Gent` | `mu_s`, `Jm` | $W = -\frac{\mu_s}{2} \left(J_m \ln\left(1 - \frac{I_1 - 3}{J_m}\right) + 2 \ln J\right)$ |
+
+For a model given by its strain energy $W$, $\mathbf{S} = \mathbf{F}^{-1} \partial W / \partial \mathbf{F}$. These
+are the hyperelastic models of turtleFSI (whose `StVenantKirchoff` is `StVenantKirchhoff` here); its viscous
+term is not part of the stress here, as in the legacy tool.
 
 ## Fluid and solid visualization
 
