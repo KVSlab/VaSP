@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Hyperelastic solid materials, as UFL expressions of the deformation gradient ``F``.
 
 A material is an entry of ``solid_materials`` in ``parameters.json``: a dict with ``model`` and the parameters of

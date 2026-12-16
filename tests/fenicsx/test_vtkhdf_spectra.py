@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Tests of the vaspx spectral tools, on a run of sine waves written by io4dolfinx on the cylinder mesh. The tools
 themselves only use h5py; dolfinx writes the data."""
 import shutil
