@@ -203,6 +203,44 @@ Vector* to `displacement`; add `displacement` (the mesh motion) to `--fluid-fiel
 On a 100k-cell aneurysm (120,123 nodes, 101 steps) it took 4.6 s on one rank and 3.2 s on four, and wrote
 390 MB.
 
+## Spectra and spectrograms
+
+`vaspx-create-spectrum` and `vaspx-create-spectrograms-chromagrams` are the legacy spectral tools on a run's
+VTKHDF output. They only use `h5py`, so they run without dolfinx, and serially.
+
+```console
+vaspx-create-spectrograms-chromagrams --folder <run> -q v --fsi-region 0.024 0.02 0.03 0.008
+vaspx-create-spectrum --folder <run> -q d --fsi-region 0.024 0.02 0.03 0.008 --start-time 0.951 --end-time 1.902
+```
+
+They sample a quantity at points of a region: `d` (`displacement`) at solid nodes, `v` (`velocity`) and `p`
+(`pressure`) at fluid nodes, the fluid–solid interface with `--interface-only`, or `wss`, the `WSS` that
+`vaspx-compute-hemo` wrote to `<output>/wss.vtkhdf` (or `--wss-input`), at wall triangle midpoints. Fluid and solid
+are the cells of the `domains` cell tags with the tags of `parameters.json`, or of `--fluid-sampling-domain-id`
+and `--solid-sampling-domain-id`.
+
+The samples are chosen before any data is read, from the first file, and stored as coordinates in
+`<output>/spectral_samples_<fluid|solid|interface|wall>.npz` (or `--samples`). Later runs with the same sampling
+options reuse them, so the spectrum and the spectrograms describe the same points, whatever the input files;
+other options choose new ones. Each tool matches the coordinates to the points of each file it reads and reads
+only those rows of each step, so it needs no cache. The selected steps must be equally spaced. Output goes to
+`<output>/spectrograms/`, with the file names of the legacy tools.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `-q`, `--quantity` | `v` | `d`, `v`, `p` or `wss` |
+| `--component` | `all` | `x`, `y`, `z`, `mag` or `all` (x, y and z together); `p` has `mag` only, also with `all` |
+| `-st`, `--start-time`, `-et`, `--end-time`, `--stride` | every step | time window, ends included |
+| `--sampling-region` | `sphere` | `sphere` or `box` (both need `--fsi-region`), or `domain` (the sampling domain ids) |
+| `--fsi-region` | | sphere: `x y z r`; box: `x_min x_max y_min y_max z_min z_max` |
+| `--sampling-method` | `RandomPoint` | `RandomPoint`, or `PointList`: the sampled point nearest each of `--points x y z ...` |
+| `--n-samples`, `--seed` | 1000, 0 | number of random points (without replacement) and the seed that draws them |
+| `--lowcut`, `--ylim`, `--overlap-frac`, `--window`, `--num-windows-per-sec`, `--min-color`, `--max-color` | | as for the legacy tools |
+
+On the 200k aneurysm run (240,705 nodes, 101 steps, 1.4 GB), with the file not in the page cache, a velocity
+spectrogram took 2.5 s (0.6 s of it reading the samples) and 0.24 GB of memory. The legacy tool on the same data
+took 31 s and 1.0 GB, and cached 0.7 GB, before the fixes of KVSlab/VaSP#252, and 3.9 s, 0.29 GB and 0.1 GB after.
+
 ## What replaces the legacy mesh and HDF5 steps
 
 The legacy chain had to run `vasp-refine-mesh`, `vasp-separate-mesh` and `vasp-create-hdf5` before any FEniCS
