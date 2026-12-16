@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Jørgen Dokken, Ottar Hellan, Simula Research Laboratory
 """Wall shear stress and hemodynamic indices in dolfinx."""
 import dolfinx
 import numpy as np
