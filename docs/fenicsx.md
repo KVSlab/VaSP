@@ -158,10 +158,10 @@ and over those steps the time averages `MaxPrincipalStress_avg` and `MaxPrincipa
 rule, so that the steps need not be evenly spaced (one step: its values). The legacy `vasp-compute-stress` took
 the plain mean over the steps instead.
 
-The fields are interpolated into DG1, the space the legacy tool projected them into: $\nabla \mathbf{d}$ of the
-P2 displacement is linear in each (straight) cell, and the stress is a function of it, evaluated at the
-vertices of each cell. The principal values are the eigenvalues at those vertices. The tool can run in parallel
-with MPI.
+Each field is one value per cell (DG0): its value at the cell's midpoint, and the principal values are the
+eigenvalues of those. $\nabla \mathbf{d}$ of the P2 displacement is linear in each (straight) cell, but the strain
+and stress are not, so the midpoint value approximates the average over the cell. The legacy
+`vasp-compute-stress` projected the fields into DG1. The tool can run in parallel with MPI.
 
 Output, in `--output` (default `<run>/postprocessing/`):
 
@@ -169,11 +169,9 @@ Output, in `--output` (default `<run>/postprocessing/`):
   (to pick out a material with ParaView's *Threshold*)
 - `stress_strain_avg.vtkhdf`: the two time averages, with `domains`
 
-Both are written with io4dolfinx on a copy of the solid mesh whose cells share no points, so that the DG1 fields
-are point data at its points (4 per tetrahedron) and ParaView shows them without averaging between cells. A step
-takes 4 × 20 values per solid cell, 640 bytes. For example, a run with 26,730 solid cells (of 86,699) writes
-17 MB per step, against 6.8 MB per step for its input, and takes 0.25 s per step on 1 rank and 0.1 s on 4,
-after a setup of 1 s.
+Both are written with io4dolfinx on the solid cells of the run's mesh, with the fields as cell data. A step takes
+20 values per solid cell, 160 bytes: a run with 26,730 solid cells (of 86,699) writes 4.3 MB per step, against
+6.8 MB per step for its input.
 
 (fenicsx:materials)=
 

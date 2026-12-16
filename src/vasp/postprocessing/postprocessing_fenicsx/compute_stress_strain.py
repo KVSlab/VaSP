@@ -9,11 +9,10 @@ At each selected step, from the displacement ``d`` with ``F = I + grad d``, on t
 - ``MaxPrincipalStress``, ``MaxPrincipalStrain``: the largest eigenvalue of each
 
 and over the steps the time averages ``MaxPrincipalStress_avg`` and ``MaxPrincipalStrain_avg`` (trapezoidal
-rule). The fields are interpolated into DG1, as the legacy ``vasp-compute-stress`` projected them into DG1, and
-the eigenvalues are taken at the DG1 nodes.
+rule). Each field is one value per cell (DG0): the value at the cell's midpoint. With the P2 displacement, ``F``
+is linear on a cell and the stress and strain are not, so the midpoint value approximates the cell average.
 
-The output is written on a copy of the solid mesh with its cells disconnected, so that the DG1 fields are
-point data at its nodes, which ParaView shows without averaging between cells.
+The output is cell data on the solid cells of the run's mesh, with their cell tags as ``domains``.
 """
 from __future__ import annotations
 
@@ -22,11 +21,8 @@ import time
 from pathlib import Path
 from typing import Sequence
 
-import basix.ufl
 import dolfinx
-import fenicsx_compat
 import io4dolfinx
-import io4dolfinx.readers
 import numpy as np
 import numpy.typing as npt
 import ufl
@@ -43,7 +39,7 @@ AVERAGE_NAME = "stress_strain_avg.vtkhdf"
 
 
 class StressStrain:
-    """Stress and strain on the solid submesh of ``run``, in DG1, evaluated with :py:meth:`compute`.
+    """Stress and strain on the solid submesh of ``run``, in DG0, evaluated with :py:meth:`compute`.
 
     Args:
         run: The FSI output
@@ -68,8 +64,8 @@ class StressStrain:
 
         self.d = dolfinx.fem.Function(run.function_space(3, self.mesh), name="displacement")
         dtype = self.mesh.geometry.x.dtype
-        T = dolfinx.fem.functionspace(self.mesh, ("DG", 1, (3, 3)))
-        Q = dolfinx.fem.functionspace(self.mesh, ("DG", 1))
+        T = dolfinx.fem.functionspace(self.mesh, ("DG", 0, (3, 3)))
+        Q = dolfinx.fem.functionspace(self.mesh, ("DG", 0))
         assert np.array_equal(T.dofmap.list, Q.dofmap.list)
         self.stress = dolfinx.fem.Function(T, name="TrueStress")
         self.strain = dolfinx.fem.Function(T, name="GreenLagrangeStrain")
@@ -124,61 +120,6 @@ class TimeAverage:
         return self._integral / (self._t_prev - self._t_first)
 
 
-class DisconnectedOutput:
-    """The cells of ``mesh`` as a degree-1 mesh with no shared nodes, to write DG1 fields of ``mesh`` as point
-    data, and ``cell_tags`` (one per cell) as cell data ``domains``. Cells stay on their rank."""
-
-    def __init__(self, mesh: dolfinx.mesh.Mesh, cell_tags: npt.NDArray[np.integer]):
-        comm = mesh.comm
-        assert isinstance(comm, MPI.Intracomm)
-        tdim = mesh.topology.dim
-        num_cells = mesh.topology.index_map(tdim).size_local
-        num_vertices = dolfinx.cpp.mesh.cell_num_vertices(mesh.topology.cell_type)
-        # Node i of cell c is vertex i of cell c of ``mesh``; the coordinate dofmap lists the vertices first
-        x = mesh.geometry.x[fenicsx_compat.dofmap(mesh)[:num_cells, :num_vertices]].reshape(-1, 3)
-        node_offset = comm.exscan(x.shape[0]) or 0
-        cells = node_offset + np.arange(x.shape[0], dtype=np.int64).reshape(num_cells, num_vertices)
-        domain = ufl.Mesh(basix.ufl.element("Lagrange", mesh.basix_cell(), 1, shape=(3,), dtype=x.dtype))
-
-        def stay(comm, nparts, graph, *args):
-            return dolfinx.graph.adjacencylist(np.full(graph.num_nodes, comm.rank, dtype=np.int32))
-
-        self.mesh = dolfinx.mesh.create_mesh(comm, cells, domain, x, partitioner=stay)
-        # Each node of the new mesh, as (cell, vertex) of the old one
-        input_nodes = np.asarray(self.mesh.geometry.input_global_indices, dtype=np.int64) - node_offset
-        assert input_nodes.min(initial=0) >= 0 and input_nodes.max(initial=-1) < x.shape[0]
-        self._source = (input_nodes // num_vertices, input_nodes % num_vertices)
-
-        new_cells = np.arange(self.mesh.topology.index_map(tdim).size_local, dtype=np.int32)
-        cell_offset = comm.exscan(num_cells) or 0
-        old_cells = np.asarray(self.mesh.topology.original_cell_index, dtype=np.int64)[new_cells] - cell_offset
-        # The cell tags as cell data, which ParaView can threshold
-        self.cell_tags = dolfinx.fem.Function(dolfinx.fem.functionspace(self.mesh, ("DG", 0)), name="domains")
-        self.cell_tags.x.array[self.cell_tags.function_space.dofmap.list[new_cells, 0]] = cell_tags[old_cells]
-        self._spaces: dict[int, dolfinx.fem.FunctionSpace] = {}
-
-    def function(self, u: dolfinx.fem.Function, name: str | None = None) -> dolfinx.fem.Function:
-        """The DG1 function ``u`` on the old mesh as a function at the nodes of the new one."""
-        shape = u.ufl_shape
-        size = int(np.prod(shape))
-        if size not in self._spaces:
-            self._spaces[size] = io4dolfinx.readers.create_geometry_function_space(self.mesh, size, shape)
-        out = dolfinx.fem.Function(self._spaces[size], name=name or u.name)
-        dofs = u.function_space.dofmap.list[self._source]
-        out.x.array[:] = u.x.array.reshape(-1, size)[dofs].ravel()
-        return out
-
-    def write_mesh(self, path: Path, t: float) -> None:
-        io4dolfinx.write_mesh(path, self.mesh, time=t, backend="vtkhdf")
-        # Cell data written at the first step holds for all later steps
-        io4dolfinx.write_cell_data(path, self.cell_tags, time=t, mode=io4dolfinx.FileMode.append,
-                                   backend_args=None, backend="vtkhdf")
-
-    def write(self, path: Path, u: dolfinx.fem.Function, t: float, name: str | None = None) -> None:
-        io4dolfinx.write_point_data(path, self.function(u, name), time=t, mode=io4dolfinx.FileMode.append,
-                                    backend_args=None, backend="vtkhdf")
-
-
 def compute_stress_strain(inputs: Sequence[Path], parameters: Path, output: Path, start: float | None = None,
                           end: float | None = None, stride: int = 1, comm: MPI.Comm = MPI.COMM_WORLD,
                           verbose: bool = True) -> list[Path]:
@@ -201,13 +142,23 @@ def compute_stress_strain(inputs: Sequence[Path], parameters: Path, output: Path
     if not steps:
         raise ValueError(f"No steps in [{start}, {end}]")
     fields = StressStrain(run, materials)
-    out = DisconnectedOutput(fields.mesh, fields.cell_tags)
+    # The cell tags as cell data, which ParaView can threshold
+    cell_tags = dolfinx.fem.Function(fields.max_principal_stress.function_space, name="domains")
+    cell_tags.x.array[:] = fields.cell_tags
+
+    def write(path: Path, u: dolfinx.fem.Function, t: float) -> None:
+        io4dolfinx.write_cell_data(path, u, time=t, mode=io4dolfinx.FileMode.append, backend_args=None,
+                                   backend="vtkhdf")
+
+    def write_mesh(path: Path) -> None:
+        io4dolfinx.write_mesh(path, fields.mesh, time=steps[0].time, backend="vtkhdf")
+        write(path, cell_tags, steps[0].time)  # holds for all later steps
 
     if comm.rank == 0:
         output.mkdir(parents=True, exist_ok=True)
     comm.barrier()
     path, average_path = output / OUTPUT_NAME, output / AVERAGE_NAME
-    out.write_mesh(path, steps[0].time)
+    write_mesh(path)
     log(f"Set up in {time.perf_counter() - t0:.2f} s; {len(steps)} steps from t = {steps[0].time:g} "
         f"to {steps[-1].time:g}")
 
@@ -216,16 +167,16 @@ def compute_stress_strain(inputs: Sequence[Path], parameters: Path, output: Path
         t1 = time.perf_counter()
         fields.compute(step)
         for f in (fields.stress, fields.strain, fields.max_principal_stress, fields.max_principal_strain):
-            out.write(path, f, step.time)
+            write(path, f, step.time)
         for f in (fields.max_principal_stress, fields.max_principal_strain):
             averages[f.name].add(f.x.array, step.time)
         log(f"Step {k + 1}/{len(steps)}, t = {step.time:g}: {time.perf_counter() - t1:.2f} s")
 
-    out.write_mesh(average_path, steps[0].time)
+    write_mesh(average_path)
     for name, average in averages.items():
-        u = dolfinx.fem.Function(fields.max_principal_stress.function_space)
+        u = dolfinx.fem.Function(fields.max_principal_stress.function_space, name=f"{name}_avg")
         u.x.array[:] = average.compute()
-        out.write(average_path, u, steps[0].time, name=f"{name}_avg")
+        write(average_path, u, steps[0].time)
     run.close()
     log(f"Wrote {path} and {average_path} in {time.perf_counter() - t0:.2f} s")
     return [path, average_path]
