@@ -36,7 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import basix.ufl
 import dolfinx
@@ -171,6 +171,18 @@ def read_legacy_mesh(
 def ramp(t: float, t_ramp: float) -> float:
     """The cosine ramp of ``cylinder.py``, from 0 at t = 0 to 1 at t = t_ramp."""
     return -0.5 * np.cos(np.pi * t / t_ramp) + 0.5 if t < t_ramp else 1.0
+
+
+def _failure(snes: PETSc.SNES) -> str:
+    """Why ``snes`` stopped: its reason, its linear solver's and, for MUMPS, the factorization's error codes."""
+    ksp = snes.getKSP()
+    text = (f"SNES reason {snes.getConvergedReason()} after {snes.getIterationNumber()} iterations, "
+            f"KSP reason {ksp.getConvergedReason()}")
+    pc = ksp.getPC()
+    if pc.getType() == "lu" and pc.getFactorSolverType() == "mumps":
+        factor = pc.getFactorMatrix()
+        text += f", MUMPS INFOG(1) {factor.getMumpsInfog(1)} and INFOG(2) {factor.getMumpsInfog(2)}"
+    return text
 
 
 def solve(mesh_path: str | Path, folder: str | Path, comm: MPI.Comm = MPI.COMM_WORLD, verbose: bool = True,
@@ -315,9 +327,11 @@ def solve(mesh_path: str | Path, folder: str | Path, comm: MPI.Comm = MPI.COMM_W
             "ksp_type": "preonly",
             "pc_type": "lu",
             "pc_factor_mat_solver_type": "mumps",
+            # Room for delayed pivots of the saddle point: with MUMPS's 20% the factorization sometimes runs out of
+            # workspace (INFOG(1) = -9), depending on the parallel ordering
+            "mat_mumps_icntl_14": 100,
             "snes_linesearch_type": "none",
             "snes_max_it": prm["max_it"],
-            "snes_error_if_not_converged": True,
         },
     )
 
@@ -330,12 +344,14 @@ def solve(mesh_path: str | Path, folder: str | Path, comm: MPI.Comm = MPI.COMM_W
         dolfinx.fem.form((p - p_prev) ** 2 * ufl.dx(domain=fluid_mesh)),
     ]
     residual_before = [np.inf]
+    last_update = [np.nan]
 
     def converged(snes, it, norms):
         residual = norms[2]
         stop = False
         if it > 0:
             update = np.sqrt(sum(comm.allreduce(dolfinx.fem.assemble_scalar(f), op=MPI.SUM) for f in update_forms))
+            last_update[0] = update
             log(f"  Newton iteration {it - 1}: residual {residual_before[0]:.3e}, update {update:.3e}")
             stop = residual_before[0] < prm["atol"] or update < prm["rtol"]
         residual_before[0] = residual
@@ -390,6 +406,9 @@ def solve(mesh_path: str | Path, folder: str | Path, comm: MPI.Comm = MPI.COMM_W
         d_old.x.array[:] = d.x.array
         v_old.x.array[:] = v.x.array
         problem.solve()
+        if cast(int, problem.solver.getConvergedReason()) <= 0:  # the stubs type it as an enum class
+            raise RuntimeError(f"Newton failed at t = {t:.6g}: {_failure(problem.solver)}, last residual "
+                               f"{residual_before[0]:.3e} and update {last_update[0]:.3e}")
         if step % prm["save_step"] == 0:
             write(t)
 
