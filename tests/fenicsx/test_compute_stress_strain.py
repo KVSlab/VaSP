@@ -98,9 +98,15 @@ def write_run(folder: Path, materials: list[dict], times: list[float], comm: MPI
     comm.barrier()
 
 
+def _midpoints(f: VTKHDFFile) -> np.ndarray:
+    """The midpoint of each (straight) cell of an output file: the mean of its 4 vertices."""
+    offsets, connectivity, _ = f.cells()
+    return f.points()[connectivity[offsets[:-1, None] + np.arange(4)]].mean(axis=1)
+
+
 def test_against_closed_form(shared_tmp_path):
-    """Each material on its own slab, at uneven time steps. The DG1 fields are evaluated at the cell vertices,
-    so each output point has the closed-form stress and strain at its position."""
+    """Each material on its own slab, at uneven time steps. Each cell holds the closed-form stress and strain at
+    its midpoint (DG0)."""
     comm = MPI.COMM_WORLD
     materials = [dict(model=model, **prm) for model, prm in MATERIALS.items()]
     times = [0.1, 0.2, 0.4, 0.5]
@@ -115,37 +121,32 @@ def test_against_closed_form(shared_tmp_path):
         np.testing.assert_allclose(f.times, selected)
         tags = f.read_cell_data("domains", 0).ravel()
         assert sorted(set(tags)) == [2, 3, 4, 5]
-        np.testing.assert_array_equal(f.read_cell_data("domains", len(selected) - 1).ravel(), tags)
-        # Each point is in one cell
-        _, connectivity, _ = f.cells()
-        assert np.array_equal(np.sort(connectivity), np.arange(4 * len(tags)))
-        tag_of_point = np.empty(4 * len(tags), dtype=np.int64)
-        tag_of_point[connectivity] = np.repeat(tags, 4)
-        x = f.points()
+        x = _midpoints(f)
+        assert len(x) == len(tags)
 
         max_principal = []
         for i, t in enumerate(selected):
             F = deformation_gradient(t, x)
             E = (np.transpose(F, (0, 2, 1)) @ F - np.eye(3)) / 2
             sigma = np.empty_like(F)
-            for p in range(len(x)):
-                m = materials[tag_of_point[p] - 2]
-                S = expected_second_piola_kirchhoff(F[p], m["model"], m)
-                sigma[p] = F[p] @ S @ F[p].T / np.linalg.det(F[p])
+            for c in range(len(x)):
+                m = materials[int(tags[c]) - 2]
+                S = expected_second_piola_kirchhoff(F[c], m["model"], m)
+                sigma[c] = F[c] @ S @ F[c].T / np.linalg.det(F[c])
             mps, mpe = np.linalg.eigvalsh(sigma)[:, -1], np.linalg.eigvalsh(E)[:, -1]
-            np.testing.assert_allclose(f.read_point_data("TrueStress", i).reshape(-1, 3, 3), sigma,
+            np.testing.assert_allclose(f.read_cell_data("TrueStress", i).reshape(-1, 3, 3), sigma,
                                        rtol=1e-10, atol=1e-10 * np.abs(sigma).max())
-            np.testing.assert_allclose(f.read_point_data("GreenLagrangeStrain", i).reshape(-1, 3, 3), E,
+            np.testing.assert_allclose(f.read_cell_data("GreenLagrangeStrain", i).reshape(-1, 3, 3), E,
                                        rtol=1e-10, atol=1e-14)
-            np.testing.assert_allclose(f.read_point_data("MaxPrincipalStress", i).ravel(), mps, rtol=1e-10)
-            np.testing.assert_allclose(f.read_point_data("MaxPrincipalStrain", i).ravel(), mpe, rtol=1e-10)
+            np.testing.assert_allclose(f.read_cell_data("MaxPrincipalStress", i).ravel(), mps, rtol=1e-10)
+            np.testing.assert_allclose(f.read_cell_data("MaxPrincipalStrain", i).ravel(), mpe, rtol=1e-10)
             max_principal.append((mps, mpe))
 
     with VTKHDFFile(output / AVERAGE_NAME) as f:
-        np.testing.assert_array_equal(f.cells()[1], connectivity)
+        np.testing.assert_allclose(_midpoints(f), x)
         s_avg, e_avg = np.trapezoid(np.array(max_principal), selected, axis=0) / (selected[-1] - selected[0])
-        np.testing.assert_allclose(f.read_point_data("MaxPrincipalStress_avg", 0).ravel(), s_avg, rtol=1e-10)
-        np.testing.assert_allclose(f.read_point_data("MaxPrincipalStrain_avg", 0).ravel(), e_avg, rtol=1e-10)
+        np.testing.assert_allclose(f.read_cell_data("MaxPrincipalStress_avg", 0).ravel(), s_avg, rtol=1e-10)
+        np.testing.assert_allclose(f.read_cell_data("MaxPrincipalStrain_avg", 0).ravel(), e_avg, rtol=1e-10)
 
 
 def test_unknown_material(shared_tmp_path):
@@ -155,18 +156,11 @@ def test_unknown_material(shared_tmp_path):
                               shared_tmp_path / "out", verbose=False)
 
 
-def _by_point(path: Path, names: list[str]) -> dict[str, np.ndarray]:
-    """The fields of each step in an order independent of the partition: by the points of the cell, then by
-    the point."""
+def _by_cell(path: Path, names: list[str]) -> dict[str, np.ndarray]:
+    """The fields of each step in an order independent of the partition: by the cell midpoints."""
     with VTKHDFFile(path) as f:
-        _, point_id = np.unique(f.points(), axis=0, return_inverse=True)
-        _, connectivity, _ = f.cells()
-        cells = point_id[connectivity].reshape(-1, 4)
-        key = np.empty((len(point_id), 5), dtype=np.int64)
-        key[connectivity, :4] = np.repeat(np.sort(cells, axis=1), 4, axis=0)
-        key[:, 4] = point_id
-        order = np.lexsort(key.T[::-1])
-        return {f"{name}/{i}": f.read_point_data(name, i)[order] for name in names for i in range(len(f.times))}
+        order = np.lexsort(_midpoints(f).T[::-1])
+        return {f"{name}/{i}": f.read_cell_data(name, i)[order] for name in names for i in range(len(f.times))}
 
 
 def test_cylinder(cylinder_run, shared_tmp_path):
@@ -182,24 +176,24 @@ def test_cylinder(cylinder_run, shared_tmp_path):
         num_cells = len(f.read_cell_data("domains", 0))
         assert np.all(f.read_cell_data("domains", 0) == 2)
         for i in range(3):
-            sigma = f.read_point_data("TrueStress", i).reshape(-1, 3, 3)
-            E = f.read_point_data("GreenLagrangeStrain", i).reshape(-1, 3, 3)
-            assert len(sigma) == 4 * num_cells
+            sigma = f.read_cell_data("TrueStress", i).reshape(-1, 3, 3)
+            E = f.read_cell_data("GreenLagrangeStrain", i).reshape(-1, 3, 3)
+            assert len(sigma) == num_cells
             for tensor in (sigma, E):
                 assert np.all(np.isfinite(tensor))
                 np.testing.assert_allclose(tensor, np.transpose(tensor, (0, 2, 1)), atol=1e-12 * np.abs(tensor).max())
             # The largest eigenvalue is at least the mean of the three
-            mps = f.read_point_data("MaxPrincipalStress", i).ravel()
+            mps = f.read_cell_data("MaxPrincipalStress", i).ravel()
             assert np.all(mps >= np.trace(sigma, axis1=1, axis2=2) / 3 - 1e-9 * np.abs(mps).max())
         # The interface pressure ramps up, so the wall is stretched more at the last step
-        assert 0 < np.median(f.read_point_data("MaxPrincipalStrain", 2)) < 1e-2
-        assert np.median(f.read_point_data("MaxPrincipalStress", 2)) > np.median(
-            f.read_point_data("MaxPrincipalStress", 0)) > 0
+        assert 0 < np.median(f.read_cell_data("MaxPrincipalStrain", 2)) < 1e-2
+        assert np.median(f.read_cell_data("MaxPrincipalStress", 2)) > np.median(
+            f.read_cell_data("MaxPrincipalStress", 0)) > 0
 
     serial = shared_tmp_path / "cylinder_serial"
     compute_stress_strain([cylinder_run / "fsi.vtkhdf"], cylinder_run / "parameters.json", serial,
                           comm=MPI.COMM_SELF, verbose=False)
-    a, b = _by_point(output / OUTPUT_NAME, names), _by_point(serial / OUTPUT_NAME, names)
+    a, b = _by_cell(output / OUTPUT_NAME, names), _by_cell(serial / OUTPUT_NAME, names)
     for name in a:
         np.testing.assert_allclose(a[name], b[name], rtol=1e-12, atol=1e-12 * np.abs(b[name]).max())
 
