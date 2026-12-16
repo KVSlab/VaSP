@@ -40,7 +40,7 @@ test = ["flake8", 'mypy', "pytest", "pytest-cov", "pytest-xdist"]
 docs = ["jupyter-book"]
 
 # The FEniCSx (vaspx-*) tools; dolfinx itself comes from conda-forge, docker or a source build
-fenicsx = ["fenicsx-compat>=0.8", "io4dolfinx>=2.4", "scifem", "h5py"]
+fenicsx = ["fenicsx-compat>=0.8", "io4dolfinx>=2.4", "scifem", "h5py", "scipy"]
 
 [tool.pytest.ini_options]
 addopts = [
