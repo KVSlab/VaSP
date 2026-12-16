@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# Copyright (c) 2026 Simula Research Laboratory
+"""Tests of the legacy spectral tools (``postprocessing_h5py``) on a synthetic turtleFSI run folder: the cylinder
+mesh with sine waves of known frequency as velocity, displacement and pressure."""
+import json
+import shutil
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import h5py
+import matplotlib
+import numpy as np
+import pandas as pd
+import pytest
+
+from vasp.postprocessing.postprocessing_common import get_domain_ids
+from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
+    create_xdmf_file
+from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum
+from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass, filter_time_data, \
+    find_points_in_sphere, get_psd, get_spectrogram, read_spectrogram_data, shift_bit_length
+
+matplotlib.use("Agg")
+
+MESH = Path(__file__).parent / "test_data" / "cylinder" / "cylinder.h5"
+DT = 0.001
+NUM_STEPS = 256
+FREQUENCY = {"v": 100.0, "d": 150.0, "p": 200.0}
+
+
+def signal(quantity: str, coords: np.ndarray, t: float) -> np.ndarray:
+    """Point values at time ``t``: a sine of FREQUENCY[quantity] Hz, with a node-dependent amplitude."""
+    amplitude = 1 + 1e3 * np.abs(coords[:, :1])
+    wave = amplitude * np.sin(2 * np.pi * FREQUENCY[quantity] * t)
+    return wave if quantity == "p" else wave * np.array([1.0, 0.5, 0.25])
+
+
+def write_legacy_run(folder: Path, num_steps: int = NUM_STEPS) -> Path:
+    """A turtleFSI results folder with save_deg=1, saving every step from t=DT."""
+    (folder / "Mesh").mkdir(parents=True)
+    (folder / "Visualization").mkdir()
+    (folder / "Checkpoint").mkdir()
+    shutil.copy(MESH, folder / "Mesh" / "mesh.h5")
+    with h5py.File(MESH) as mesh:
+        coords = mesh["mesh/coordinates"][:]
+        topology = mesh["mesh/topology"][:]
+    for quantity, name in [("v", "velocity"), ("d", "displacement"), ("p", "pressure")]:
+        with h5py.File(folder / "Visualization" / f"{name}.h5", "w") as f:
+            f["Mesh/0/mesh/geometry"] = coords
+            f["Mesh/0/mesh/topology"] = topology
+            for k in range(num_steps):
+                f[f"VisualisationVector/{k}"] = signal(quantity, coords, (k + 1) * DT)
+        create_xdmf_file(num_steps, DT, DT, len(topology), len(coords), "Scalar" if quantity == "p" else "Vector",
+                         name, folder / "Visualization")
+    parameters = {"dt": DT, "T": num_steps * DT, "save_deg": 1, "dx_f_id": 1, "dx_s_id": 2,
+                  "fsi_region": [0.0, 0.0, 0.0, 0.0004]}
+    (folder / "Checkpoint" / "default_variables.json").write_text(json.dumps(parameters))
+    return folder
+
+
+@pytest.fixture
+def legacy_run(tmp_path: Path) -> Path:
+    return write_legacy_run(tmp_path / "case" / "results")
+
+
+def _coords(folder: Path) -> np.ndarray:
+    with h5py.File(folder / "Mesh" / "mesh.h5") as f:
+        return f["mesh/coordinates"][:]
+
+
+@pytest.mark.parametrize("stride", [1, 3])
+def test_transformed_matrix_has_a_column_per_step(legacy_run, tmp_path, stride):
+    """One column per selected step, none left as zeros, holding the saved values."""
+    output = tmp_path / "npz"
+    end_t = 0.1
+    create_transformed_matrix(legacy_run / "Visualization", output, legacy_run / "Mesh" / "mesh.h5", "case", 0.0,
+                              end_t, "v", 1, 2, stride)
+    x = np.load(output / "v_x.npz")["component"]
+    steps = [i for i in range(round(end_t / DT) - 2) if i % stride == 0]
+    assert x.shape == (len(_coords(legacy_run)), len(steps))
+    expected = np.stack([signal("v", _coords(legacy_run), (i + 1) * DT)[:, 0] for i in steps], axis=1)
+    np.testing.assert_allclose(x, expected, rtol=1e-14, atol=0)
+    # The cache is written uncompressed: zlib took most of the time, for little gain on simulation data
+    with zipfile.ZipFile(output / "v_x.npz") as cache:
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in cache.infolist())
+
+
+def test_transformed_matrix_raises_instead_of_caching_zeros(legacy_run, tmp_path):
+    """A failure while reading the steps (here a truncated step) propagates, and nothing is cached."""
+    with h5py.File(legacy_run / "Visualization" / "velocity.h5", "r+") as f:
+        truncated = f["VisualisationVector/5"][:100]
+        del f["VisualisationVector/5"]
+        f["VisualisationVector/5"] = truncated
+    output = tmp_path / "npz"
+    with pytest.raises(IndexError):
+        create_transformed_matrix(legacy_run / "Visualization", output, legacy_run / "Mesh" / "mesh.h5", "case", 0.0,
+                                  0.1, "v", 1, 2)
+    assert not list(output.glob("*.npz"))
+
+
+def _sample(folder: Path, **kwargs):
+    options: dict[str, Any] = dict(
+        save_deg=1, stride=1, start_t=0.0, end_t=0.1, n_samples=20, sampling_region="sphere",
+        fluid_sampling_domain_id=1, solid_sampling_domain_id=2, fsi_region=[0.0, 0.0, 0.0, 0.0004], quantity="v",
+        interface_only=False, component="x", point_ids=[], fluid_domain_id=1, solid_domain_id=2)
+    options.update(kwargs)
+    return read_spectrogram_data(folder, folder / "Mesh" / "mesh.h5", **options)
+
+
+def test_random_sampling_is_seeded_and_without_replacement(legacy_run):
+    fluid_ids, _, _ = get_domain_ids(legacy_run / "Mesh" / "mesh.h5", 1, 2)
+    region = np.intersect1d(fluid_ids, find_points_in_sphere(np.zeros(3), 0.0004, _coords(legacy_run)))
+    samples = _sample(legacy_run)[1].index.to_numpy()
+    assert len(np.unique(samples)) == len(samples) == 20
+    assert np.all(np.isin(samples, region))
+    np.testing.assert_array_equal(_sample(legacy_run)[1].index, samples)
+    assert not np.array_equal(_sample(legacy_run, seed=1)[1].index, samples)
+    # More samples than nodes: every node once
+    every = _sample(legacy_run, n_samples=10 * len(region))[1].index.to_numpy()
+    np.testing.assert_array_equal(np.sort(every), region)
+
+
+def _run_tool(monkeypatch, main, folder: Path, *options: str) -> None:
+    pytest.importorskip("configargparse")
+    monkeypatch.setattr(sys, "argv", ["tool", "--folder", str(folder), "--start-time", "0", "--end-time", "0.25",
+                                      "--fsi-region", "0", "0", "0", "0.0004", "--n-samples", "20", *options])
+    main()
+
+
+def test_create_spectrum_peaks_at_the_frequency(legacy_run, monkeypatch):
+    _run_tool(monkeypatch, create_spectrum.main, legacy_run, "-q", "v")
+    csv = legacy_run / "Spectrograms" / f"v_all_n_samples_20_psd_no_filter_{legacy_run.parent.name}.csv"
+    freqs, log_psd = np.loadtxt(csv, delimiter=",").T
+    assert abs(freqs[np.argmax(log_psd)] - FREQUENCY["v"]) <= freqs[1]
+
+
+def test_create_spectrograms_chromagrams(legacy_run, monkeypatch):
+    _run_tool(monkeypatch, create_spectrograms_chromagrams.main, legacy_run, "-q", "d", "--fsi-region", "0", "0", "0",
+              "0.001")
+    assert len(list((legacy_run / "Spectrograms").glob("d_all_n_samples_20_*spectrogram.csv"))) == 1
+
+
+def test_spectrograms_cache_only_the_sampling_region(legacy_run, tmp_path):
+    """The spectral tools cache the region's rows, in a folder of their own, and read the samples' rows from it."""
+    full = tmp_path / "full"
+    create_transformed_matrix(legacy_run / "Visualization", full, legacy_run / "Mesh" / "mesh.h5", "case", 0.0, 0.1,
+                              "v", 1, 2)
+    _, df, *_ = _sample(legacy_run)
+    np.testing.assert_array_equal(df.to_numpy(), np.load(full / "v_x.npz")["component"][df.index])
+    assert not (legacy_run / "npz_0.0s_to_0.1s_stride_1_save_deg_1").exists()  # what vasp-create-hi-pass-viz reads
+    cache = legacy_run / "npz_0.0s_to_0.1s_stride_1_save_deg_1_region" / "v_x.npz"
+    fluid_ids, _, _ = get_domain_ids(legacy_run / "Mesh" / "mesh.h5", 1, 2)
+    region = np.intersect1d(fluid_ids, find_points_in_sphere(np.zeros(3), 0.0004, _coords(legacy_run)))
+    np.testing.assert_array_equal(np.load(cache)["ids"], region)
+    assert np.load(cache)["component"].shape[0] == len(region)
+
+    # Another region makes the cache again
+    _, df, *_ = _sample(legacy_run, fsi_region=[0.0, 0.0, 0.0, 0.0005])
+    np.testing.assert_array_equal(df.to_numpy(), np.load(full / "v_x.npz")["component"][df.index])
+    assert len(np.load(cache)["ids"]) > len(region)
+
+
+def test_spectra_of_all_rows_at_once_match_row_by_row():
+    """get_psd, get_spectrogram and filter_time_data treat the rows at once, as the row-by-row loops did."""
+    from scipy.signal import filtfilt, periodogram, spectrogram
+
+    df = pd.DataFrame(np.random.default_rng(0).standard_normal((7, 300)))
+    fs = 1000.0
+    for scaling in ["density", "spectrum"]:
+        psd, f = get_psd(df, fs, scaling=scaling)
+        rows = [periodogram(row, fs=fs, window="blackmanharris", scaling=scaling) for row in df.to_numpy()]
+        np.testing.assert_allclose(f, rows[0][0])
+        np.testing.assert_allclose(psd, np.mean([p for _, p in rows], axis=0), rtol=1e-12)
+    # One row: with the scaling asked for
+    np.testing.assert_allclose(get_psd(df.iloc[:1], fs, scaling="spectrum")[0],
+                               periodogram(df.iloc[0], fs=fs, window="blackmanharris", scaling="spectrum")[1])
+
+    Pxx, freqs, bins = get_spectrogram(df, fs, 3, 0.75, "blackmanharris", 0.0, 0.3)
+    nfft = shift_bit_length(300 // 3)
+    rows = [spectrogram(row, fs=fs, nperseg=nfft, noverlap=int(0.75 * nfft), nfft=2 * nfft, window="blackmanharris",
+                        scaling="spectrum") for row in df.to_numpy()]
+    np.testing.assert_allclose(Pxx, np.mean([p for _, _, p in rows], axis=0), rtol=1e-12)
+
+    filtered = filter_time_data(df, fs)
+    b, a = butter_bandpass(25.0, 15000.0, fs, order=6, btype="highpass")
+    np.testing.assert_allclose(filtered.to_numpy(), [filtfilt(b, a, row) for row in df.to_numpy()], rtol=1e-12)
+    assert filtered.index.equals(df.index)
+
+
+def test_pressure_with_the_default_component(legacy_run, monkeypatch):
+    """Pressure is a scalar: the default --component all gives its spectrum."""
+    _run_tool(monkeypatch, create_spectrum.main, legacy_run, "-q", "p")
+    csv = legacy_run / "Spectrograms" / f"p_mag_n_samples_20_psd_no_filter_{legacy_run.parent.name}.csv"
+    freqs, log_psd = np.loadtxt(csv, delimiter=",").T
+    assert abs(freqs[np.argmax(log_psd)] - FREQUENCY["p"]) <= freqs[1]
+    with pytest.raises(ValueError, match="no component"):
+        _sample(legacy_run, quantity="p", component="x")

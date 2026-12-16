@@ -7,8 +7,8 @@
 This file contains helper functions for creating spectrograms.
 """
 
+import argparse
 import sys
-import configargparse
 import logging
 from pathlib import Path
 from typing import Union, Optional, Literal
@@ -19,22 +19,24 @@ import matplotlib.pyplot as plt
 from scipy.signal import butter, filtfilt, spectrogram, periodogram
 from scipy.interpolate import RectBivariateSpline
 from scipy.io import wavfile
-from tqdm import tqdm
 
 from vasp.postprocessing.postprocessing_h5py.chroma_filters import normalize, chroma_filterbank
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    read_npz_files, get_surface_topology_coords, get_coords, get_interface_ids, \
+    cache_has_ids, read_npz_rows, get_surface_topology_coords, get_coords, get_interface_ids, \
     get_domain_ids_specified_region
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 
 
-def read_command_line_spec() -> configargparse.Namespace:
+def read_command_line_spec() -> argparse.Namespace:
     """
     Read arguments from the command line using ConfigArgParse.
 
     Returns:
         Namespace: Parsed command-line arguments.
     """
+    # Imported here, so that the spectral functions can be used without configargparse
+    import configargparse
+
     parser = configargparse.ArgumentParser(formatter_class=configargparse.RawDescriptionHelpFormatter)
 
     parser.add_argument("--folder", type=Path, required=True, default=None,
@@ -78,7 +80,7 @@ def read_command_line_spec() -> configargparse.Namespace:
                              "fluid in the sac or all nodes through the wall.")
     parser.add_argument('--component', type=str, default="all",
                         help="Component of the data to visualize. Choose 'x', 'y', 'z', 'mag' (magnitude) or 'all' "
-                             "(to combine all components).")
+                             "(to combine all components). Pressure and wss have 'mag' only, also with 'all'.")
     parser.add_argument('--sampling-method', type=str, default="RandomPoint",
                         help="Sampling method for spectrogram generation. Choose from 'RandomPoint' (random nodes), "
                              "'PointList' (list of points specified by '--point-ids'), or 'Spatial' (ensures uniform "
@@ -86,6 +88,9 @@ def read_command_line_spec() -> configargparse.Namespace:
                              "towards the boundary layer).")
     parser.add_argument('--n-samples', type=int, default=1000,
                         help="Number of samples to generate spectrogram data (ignored for PointList sampling).")
+    parser.add_argument('--seed', type=int, default=0,
+                        help="Seed of the random sampling (RandomPoint), so that runs with the same options sample "
+                             "the same nodes. Default is 0.")
     parser.add_argument("--point-ids", nargs="+", type=int, default=[-1000000],
                         help="Input list of points for spectrograms a list. For "
                              "example: --point-ids 1003 1112 17560, gives an average spectrogram for those points"
@@ -162,7 +167,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
                           fluid_sampling_domain_id: int, solid_sampling_domain_id: int, fsi_region: list[float],
                           quantity: str, interface_only: bool, component: str, point_ids: list[int],
                           fluid_domain_id: Union[int, list[int]], solid_domain_id: Union[int, list[int]],
-                          sampling_method: str = "RandomPoint"):
+                          sampling_method: str = "RandomPoint", seed: int = 0):
     """
     Read spectrogram data and perform processing steps.
 
@@ -182,15 +187,22 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
             y_min, y_max, z_min, z_max]. The box is defined by the minimum and maximum values of x, y, and z.
         quantity (str): Quantity to postprocess.
         interface_only (bool): Whether to include only interface ID's.
-        component (str): Component of the data to be visualized.
+        component (str): Component of the data to be visualized ('mag' for p and wss, whatever is given).
         point_ids (int): List of Point IDs (used when sampling_method="PointList").
         sampling_method (str): Method for sampling data ("RandomPoint", "PointList", or "Spatial").
         fluid_domain_id (int or list): ID of the fluid domain
         solid_domain_id (int or list): ID of the solid domain
+        seed (int): Seed of the random sampling (used when sampling_method="RandomPoint").
 
     Returns:
         tuple: (Processed data type, DataFrame, Case name, Image folder, Hi-pass visualization folder).
     """
+    if quantity in {"p", "wss"}:
+        # Scalars (wss is cached as its magnitude): their only component is 'mag'
+        if component not in {"all", "mag"}:
+            raise ValueError(f"'{quantity}' has no component '{component}': use 'mag' or 'all'")
+        component = "mag"
+
     folder_path = Path(folder)
     case_name = folder_path.parent.name
     visualization_path = folder_path / "Visualization"
@@ -202,7 +214,8 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     mesh_path = mesh_path.with_name(f"{mesh_path.stem}{mesh_name_suffix}{mesh_path.suffix}")
     mesh_path_fluid = mesh_path.with_name(f"{mesh_path.stem}_fluid.h5")  # Needed for formatting SPI data
 
-    formatted_data_folder_name = f"npz_{start_t}s_to_{end_t}s_stride_{stride}_save_deg_{save_deg}"
+    # The matrix of the sampling region only. Its own folder, since vasp-create-hi-pass-viz needs every node.
+    formatted_data_folder_name = f"npz_{start_t}s_to_{end_t}s_stride_{stride}_save_deg_{save_deg}_region"
     formatted_data_folder = folder_path / formatted_data_folder_name
     visualization_separate_domain_folder = folder_path / "Visualization_separate_domain"
     visualization_hi_pass_folder = folder_path / "Visualization_hi_pass"
@@ -272,7 +285,10 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     logging.info(f"\n--- Sampling data using '{sampling_method}' sampling method")
 
     if sampling_method == "RandomPoint":
-        idx_sampled = np.random.choice(region_ids, n_samples)
+        if n_samples > len(region_ids):
+            logging.warning(f"WARNING: Only {len(region_ids)} nodes in the region, fewer than --n-samples {n_samples}")
+        idx_sampled = np.random.default_rng(seed).choice(region_ids, min(n_samples, len(region_ids)),
+                                                         replace=False)
         quantity_component_name = f"{quantity}_{component}_n_samples_{n_samples}"
     elif sampling_method == "PointList":
         idx_sampled = np.array(point_ids)
@@ -288,6 +304,9 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
 
     logging.info("--- Obtained sample point IDs\n")
 
+    # The nodes to make the matrix for: the whole region, so that the matrix serves any samples of it
+    matrix_ids = np.unique(region_ids if sampling_method == "RandomPoint" else idx_sampled)
+
     # for "all" components, we read in each component from npz file (creating this file if it doesnt exist)
     # then we append all component dataframes together to create a spectrogram representing all components
     if component == "all":
@@ -302,29 +321,30 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
 
         logging.info("--- Preparing data")
 
-        # If the output file exists, don't re-make it
-        if formatted_data_path.exists():
+        # If the output file exists for the same nodes, don't re-make it
+        if cache_has_ids(formatted_data_path, matrix_ids):
             logging.info(f'--- Formatted data already exists at: {formatted_data_path}\n')
         else:
             if quantity == "wss":
                 create_transformed_matrix(visualization_separate_domain_folder, formatted_data_folder, mesh_path_fluid,
-                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride)
+                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride,
+                                          ids=matrix_ids)
             else:
                 # Make the output h5 files with quantity magnitudes
                 create_transformed_matrix(visualization_path, formatted_data_folder, mesh_path,
-                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride)
+                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride,
+                                          ids=matrix_ids)
 
         logging.info("--- Reading data")
 
         # Read in data for selected component
-        df = read_npz_files(formatted_data_path)
-        df = df.iloc[idx_sampled]
+        df = read_npz_rows(formatted_data_path, idx_sampled)
 
         # for first component
         if id_comp == 0:
             df_selected_components = df.copy()
         else:  # if "all" components selected
-            df_selected_components = df_selected_components._append(df)
+            df_selected_components = pd.concat([df_selected_components, df])
 
     return quantity_component_name, df_selected_components, case_name, image_folder, visualization_hi_pass_folder
 
@@ -406,19 +426,8 @@ def get_psd(dfNearest: pd.DataFrame, fsamp: float, scaling: str = "density") -> 
     Returns:
         tuple: A tuple containing the mean PSD matrix and the corresponding frequency values.
     """
-    if dfNearest.shape[0] > 1:
-        Pxx_matrix = np.zeros_like(periodogram(dfNearest.iloc[0], fs=fsamp, window='blackmanharris')[1])
-
-        for each in tqdm(range(dfNearest.shape[0]), desc="--- Calculating PSD", unit="row"):
-            row = dfNearest.iloc[each]
-            f, Pxx = periodogram(row, fs=fsamp, window='blackmanharris', scaling=scaling)
-            Pxx_matrix += Pxx
-
-        Pxx_mean = Pxx_matrix / dfNearest.shape[0]
-    else:
-        f, Pxx_mean = periodogram(dfNearest.iloc[0], fs=fsamp, window='blackmanharris')
-
-    return Pxx_mean, f
+    f, Pxx = periodogram(dfNearest.to_numpy(), fs=fsamp, window='blackmanharris', scaling=scaling, axis=-1)
+    return Pxx.mean(axis=0), f
 
 
 def get_spectrogram(dfNearest: pd.DataFrame, fsamp: float, nWindow: int, overlapFrac: float, window: str,
@@ -445,22 +454,9 @@ def get_spectrogram(dfNearest: pd.DataFrame, fsamp: float, nWindow: int, overlap
     """
     NFFT = shift_bit_length(int(dfNearest.shape[1] / nWindow))
 
-    if dfNearest.shape[0] > 1:
-        Pxx_matrix = None  # Initialize Pxx_matrix
-        for each in tqdm(range(dfNearest.shape[0]), desc="--- Calculating spectrogram", unit="row"):
-            row = dfNearest.iloc[each]
-            freqs, bins, Pxx = spectrogram(row, fs=fsamp, nperseg=NFFT, noverlap=int(overlapFrac * NFFT),
-                                           nfft=2 * NFFT, window=window, scaling=scaling)
-            if Pxx_matrix is None:
-                Pxx_matrix = Pxx
-            else:
-                Pxx_matrix = Pxx_matrix + Pxx
-    else:
-        freqs, bins, Pxx_matrix = spectrogram(dfNearest.iloc[0], fs=fsamp, nperseg=NFFT,
-                                              noverlap=int(overlapFrac * NFFT), nfft=2 * NFFT,
-                                              window=window, scaling=scaling)
-
-    Pxx_mean = Pxx_matrix / dfNearest.shape[0] if dfNearest.shape[0] > 1 else Pxx_matrix
+    freqs, bins, Pxx = spectrogram(dfNearest.to_numpy(), fs=fsamp, nperseg=NFFT, noverlap=int(overlapFrac * NFFT),
+                                   nfft=2 * NFFT, window=window, scaling=scaling, axis=-1)
+    Pxx_mean = Pxx.mean(axis=0)
 
     if interpolate:
         interp_spline = RectBivariateSpline(freqs, bins, Pxx_mean, kx=3, ky=3)
@@ -574,13 +570,8 @@ def filter_time_data(df: pd.DataFrame, fs: float, lowcut: float = 25.0, highcut:
     Author:
         Daniel Macdonald
     """
-    df_filtered = df.copy()
-
-    for row in tqdm(range(df.shape[0]), desc="--- Filtering rows", unit="row"):
-        df_filtered.iloc[row] = butter_bandpass_filter(df.iloc[row], lowcut=lowcut, highcut=highcut, fs=fs,
-                                                       order=order, btype=btype)
-
-    return df_filtered
+    b, a = butter_bandpass(lowcut, highcut, fs, order=order, btype=btype)
+    return pd.DataFrame(filtfilt(b, a, df.to_numpy(), axis=-1), index=df.index, columns=df.columns)
 
 
 def compute_average_spectrogram(df: pd.DataFrame, fs: float, nWindow: int, overlapFrac: float, window: str,
