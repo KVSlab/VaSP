@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Copyright (c) 2026 Simula Research Laboratory
+# Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Read io4dolfinx VTKHDF output with h5py alone, for the tools that don't use dolfinx.
 
 io4dolfinx orders the points of a file by the partition of the run that wrote it, so the same mesh written on
