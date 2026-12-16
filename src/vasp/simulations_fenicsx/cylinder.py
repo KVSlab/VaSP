@@ -327,6 +327,9 @@ def solve(mesh_path: str | Path, folder: str | Path, comm: MPI.Comm = MPI.COMM_W
             "ksp_type": "preonly",
             "pc_type": "lu",
             "pc_factor_mat_solver_type": "mumps",
+            # Room for delayed pivots of the saddle point: with MUMPS's 20% the factorization sometimes runs out of
+            # workspace (INFOG(1) = -9), depending on the parallel ordering
+            "mat_mumps_icntl_14": 100,
             "snes_linesearch_type": "none",
             "snes_max_it": prm["max_it"],
         },
