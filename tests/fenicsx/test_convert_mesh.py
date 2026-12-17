@@ -6,6 +6,7 @@ import dolfinx
 import h5py
 import numpy as np
 import pytest
+import ufl
 from mpi4py import MPI
 
 from vasp.preprocessing.convert_mesh import convert_mesh, default_xdmf_path, main
@@ -74,6 +75,62 @@ def test_convert_mesh(mesh_path, shared_tmp_path):
         expected_tags, expected_counts = np.unique(expected, return_counts=True)
         np.testing.assert_array_equal(tags, expected_tags)
         np.testing.assert_array_equal(counts, expected_counts)
+
+
+@pytest.mark.parametrize("cell_type", ["interval", "triangle", "quadrilateral", "tetrahedron", "hexahedron"])
+def test_convert_cell_types(cell_type, shared_tmp_path):
+    """Unit meshes written by dolfin 2019 (``test_data/convert_mesh/make_meshes.py``), each cell tagged by the
+    quadrant or octant of its midpoint and each boundary facet by its side."""
+    comm = MPI.COMM_WORLD
+    xdmf_path = shared_tmp_path / f"{cell_type}.xdmf"
+    if comm.rank == 0:
+        convert_mesh(DATA / "convert_mesh" / f"{cell_type}.h5", xdmf_path)
+    comm.barrier()
+
+    with dolfinx.io.XDMFFile(comm, xdmf_path, "r") as xdmf:
+        mesh = xdmf.read_mesh(name="mesh")
+        tdim = mesh.topology.dim
+        mesh.topology.create_connectivity(tdim - 1, tdim)
+        cell_tags = xdmf.read_meshtags(mesh, name="cell_tags")
+        facet_tags = xdmf.read_meshtags(mesh, name="facet_tags")
+    assert mesh.topology.cell_type.name == cell_type
+
+    # Equal cells that fill the unit square or cube: a wrong vertex order would twist them
+    n_cells = mesh.topology.index_map(tdim).size_local
+    V = dolfinx.fem.functionspace(mesh, ("DG", 0))
+    size = dolfinx.fem.assemble_vector(dolfinx.fem.form(ufl.TestFunction(V) * ufl.dx)).array[:n_cells]
+    n_global = mesh.topology.index_map(tdim).size_global
+    np.testing.assert_allclose(size, 1 / n_global, rtol=1e-12)
+
+    # Every cell has the tag of its midpoint
+    owned = cell_tags.indices < n_cells
+    assert comm.allreduce(int(owned.sum())) == n_global
+    x = dolfinx.mesh.compute_midpoints(mesh, tdim, cell_tags.indices[owned])
+    expected = 1 + sum((x[:, i] > 0.5).astype(np.int32) << i for i in range(tdim))
+    np.testing.assert_array_equal(cell_tags.values[owned], expected)
+
+    # The boundary facets, and only those, have the tag of their side
+    n_facets = mesh.topology.index_map(tdim - 1).size_local
+    owned = facet_tags.indices < n_facets
+    boundary = dolfinx.mesh.exterior_facet_indices(mesh.topology)
+    assert comm.allreduce(int(owned.sum())) == comm.allreduce(int((boundary < n_facets).sum()))
+    x = dolfinx.mesh.compute_midpoints(mesh, tdim - 1, facet_tags.indices[owned])[:, :tdim]
+    axis = np.argmin(np.minimum(x, 1 - x), axis=1)
+    on_side = np.minimum(x, 1 - x)[np.arange(len(x)), axis]
+    np.testing.assert_allclose(on_side, 0, atol=1e-12)
+    expected = 1 + 2 * axis + (x[np.arange(len(x)), axis] > 0.5)
+    np.testing.assert_array_equal(facet_tags.values[owned], expected)
+
+
+def test_refuse_mismatched_tags(tmp_path):
+    """Boundaries on the cells instead of the facets."""
+    mesh_path = tmp_path / "mesh.h5"
+    mesh_path.write_bytes((DATA / "convert_mesh" / "triangle.h5").read_bytes())
+    with h5py.File(mesh_path, "a") as f:
+        del f["boundaries"]
+        f.copy(f["domains"], "boundaries")
+    with pytest.raises(ValueError, match="boundaries on the facets"):
+        convert_mesh(mesh_path)
 
 
 def test_main(shared_tmp_path):
