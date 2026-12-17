@@ -226,7 +226,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
             first. Row i of each file's ``component`` belongs to node ``ids[i]``, stored as ``ids``. By default:
             every node of the mesh at ``mesh_path`` for d, v and p, every wall vertex for wss, and every row of the
             data for mps. The wss matrix holds |WSS| at each wall vertex of WSS.h5.
-            Not supported for stress and strain, whose rows are cells; their files have no ``ids``.
+            Not supported for stress and strain, whose rows are the DG1 nodes of a tensor (one per cell corner, in
+            dof order); their files have no ``ids``.
 
     Returns:
         Tuple[float, Optional[dict[str, np.ndarray]], Optional[dict[str, np.ndarray]]]:
