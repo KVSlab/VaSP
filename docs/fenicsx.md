@@ -77,9 +77,9 @@ $\nabla \mathbf{u} \, \mathbf{F}^{-1}$, and its normal follows from the referenc
 formula, $\mathbf{n} = \mathbf{F}^{-T} \mathbf{N} / |\mathbf{F}^{-T} \mathbf{N}|$. Then
 $\boldsymbol{\sigma} = \mu (\mathbf{G} + \mathbf{G}^T)$ with $\mathbf{G} = \nabla \mathbf{u} \, \mathbf{F}^{-1}$,
 the traction is $\mathbf{t} = -\boldsymbol{\sigma} \mathbf{n}$, and the WSS is
-$\mathbf{t} - (\mathbf{t} \cdot \mathbf{n}) \mathbf{n}$. If the run has no `displacement`, the tool says so and uses
-the reference wall ($\mathbf{F} = \mathbf{I}$). The values are tractions on the deformed wall, but the output
-is written on the reference triangles.
+$\mathbf{t} - (\mathbf{t} \cdot \mathbf{n}) \mathbf{n}$. The tool stops with an error if the run has no
+`displacement`, which the run folder must hold. The values are tractions on the deformed wall, but the output is
+written on the reference triangles, with the displacement of the wall to warp them by.
 
 The midpoint value is the average over the triangle where the WSS is linear on it, as it is for a P2 velocity on
 an undeformed, straight wall (or one moved by an affine displacement). Otherwise, on the deformed wall, $\mathbf{F}^{-1}$ and the normal vary over the triangle, the
