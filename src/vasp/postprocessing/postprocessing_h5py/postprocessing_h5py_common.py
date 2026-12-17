@@ -199,8 +199,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         fluid_domain_id (int or list): ID of the fluid domain
         solid_domain_id (int or list): ID of the solid domain
         stride (int): Stride for selecting timesteps.
-        ids (np.ndarray, optional): Sorted node IDs to make the matrix for, e.g. a sampling region. Row i of each
-            file's ``component`` belongs to node ``ids[i]``, and the file stores the array as ``ids``. By default:
+        ids (np.ndarray, optional): Node IDs to make the matrix for, e.g. a sampling region; sorted and deduplicated
+            first. Row i of each file's ``component`` belongs to node ``ids[i]``, stored as ``ids``. By default:
             every node of the mesh at ``mesh_path`` for d, v and p, and every row of the data for wss and mps.
             Not supported for stress and strain, whose rows are cells; their files have no ``ids``.
 
@@ -227,6 +227,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     # corner nodes, or supply a refined mesh to get the data for all nodes (very computationally intensive)
     if ids is not None and quantity in {"stress", "strain"}:
         raise ValueError("A matrix for some nodes only is not supported for stress and strain")
+    if ids is not None:
+        ids = np.unique(ids)  # read_npz_rows and cache_has_ids rely on sorted ids
     if ids is None and quantity in {"d", "v", "p"}:
         _, _, ids = get_domain_ids(Path(mesh_path), fluid_domain_id, solid_domain_id)
 
