@@ -40,20 +40,42 @@ def get_coords(mesh_path: Union[str, Path]) -> np.ndarray:
     return coords
 
 
-def get_surface_topology_coords(out_file: Union[str, Path]) -> tuple:
+def get_wss_coords(folder: Union[str, Path]) -> np.ndarray:
+    """The wall vertex coordinates of the WSS that vasp-compute-hemo writes to ``folder``/WSS.xdmf."""
+    folder = Path(folder)
+    h5_files, _, indices = output_file_lists(folder / "WSS.xdmf")
+    with h5py.File(folder / h5_files[0], "r") as f:
+        return f[f"WSS/WSS_{indices[0]}/mesh/geometry"][:]
+
+
+def read_wss_wall(group: h5py.Group) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Get surface topology and coordinates from an output file.
+    The dof map of a step of vasp-compute-hemo's WSS, a DG1 vector function on the fluid mesh's boundary.
 
     Args:
-        out_file (str or Path): Path to the output file.
+        group (h5py.Group): The step's group, e.g. ``WSS/WSS_0``.
 
     Returns:
-        tuple: Tuple containing the surface topology and coordinates.
+        Tuple[np.ndarray, np.ndarray]: The dofs of each cell node, shape (cells, nodes, 3), and the wall vertex of
+            each cell node, shape (cells, nodes).
     """
-    with h5py.File(out_file, "r") as mesh:
-        topology = mesh["Mesh/0/mesh/topology"][:, :]
-        coords = mesh["Mesh/0/mesh/geometry"][:, :]
-    return topology, coords
+    # Stored unsigned: as int64, since numpy 1 makes uint64 + int64 a float
+    topology, cells, x_cell_dofs, cell_dofs = (group[name][:].astype(np.int64)
+                                               for name in ["mesh/topology", "cells", "x_cell_dofs", "cell_dofs"])
+    cells, x_cell_dofs, cell_dofs = cells[:, 0], x_cell_dofs[:, 0], cell_dofs[:, 0]
+    nodes = topology.shape[1]
+    if np.any(np.diff(x_cell_dofs) != 3 * nodes):
+        raise ValueError(f"{group.name} is not a DG1 vector function on a {nodes}-node cell")
+    # A cell's dofs are listed component by component
+    cell_dofs = cell_dofs[x_cell_dofs[:-1, None] + np.arange(3 * nodes)]
+    return cell_dofs.reshape(len(cells), 3, nodes).transpose(0, 2, 1), topology[cells]
+
+
+def wss_vertex_magnitude(vector: np.ndarray, dofs: np.ndarray, vertices: np.ndarray, num_vertices: int) -> np.ndarray:
+    """|WSS| at each wall vertex: the mean of the DG1 magnitudes of the vertex's cells there."""
+    magnitude = LA.norm(vector[dofs], axis=-1)
+    total = np.bincount(vertices.ravel(), magnitude.ravel(), minlength=num_vertices)
+    return total / np.bincount(vertices.ravel(), minlength=num_vertices)
 
 
 def get_domain_ids_specified_region(mesh_path: Union[str, Path], fluid_sampling_domain_id: int,
@@ -189,7 +211,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     Create a transformed matrix from simulation data.
 
     Args:
-        input_path (str or Path): Path to the input simulation data.
+        input_path (str or Path): Path to the input simulation data; for wss, the Hemodynamic_indices folder of
+            vasp-compute-hemo.
         output_folder (str or Path): Path to the output folder where the transformed matrix will be stored.
         mesh_path (str or Path): Path to the input mesh data.
         case_name (str): Name of the simulation case.
@@ -201,13 +224,14 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         stride (int): Stride for selecting timesteps.
         ids (np.ndarray, optional): Node IDs to make the matrix for, e.g. a sampling region; sorted and deduplicated
             first. Row i of each file's ``component`` belongs to node ``ids[i]``, stored as ``ids``. By default:
-            every node of the mesh at ``mesh_path`` for d, v and p, and every row of the data for wss and mps.
+            every node of the mesh at ``mesh_path`` for d, v and p, every wall vertex for wss, and every row of the
+            data for mps. The wss matrix holds |WSS| at each wall vertex of WSS.h5.
             Not supported for stress and strain, whose rows are cells; their files have no ``ids``.
 
     Returns:
         Tuple[float, Optional[dict[str, np.ndarray]], Optional[dict[str, np.ndarray]]]:
             The time between files, and the dof information of the quantity and of its amplitude
-            (MaxPrincipalStrain), both None unless the quantity is wss, stress or strain.
+            (MaxPrincipalStrain), both None unless the quantity is stress or strain.
     """
     logging.info(f"--- Creating matrix for case {case_name}...")
     input_path = Path(input_path)
@@ -279,12 +303,12 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     dof_info = [first_data + "/" + name for name in dof_info_name]
 
     # get information about dofs
-    if quantity in {"wss", "stress", "strain"}:
+    if quantity in {"stress", "strain"}:
         dof_info_dict = {name: np.array(vector_data[key][:]) for name, key in zip(dof_info_name, dof_info)}
     else:
         dof_info_dict = None
 
-    if quantity in {"wss", "stress", "strain"}:
+    if quantity in {"stress", "strain"}:
         xdmf_path_amplitude = input_path / xdmf_files["mps"]
         h5_ts_amplitude, _, _ = output_file_lists(xdmf_path_amplitude)
         first_h5_file_amplitude = input_path / h5_ts_amplitude[0]
@@ -302,6 +326,11 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     format_string = quantity_to_array.get(quantity, 'VisualisationVector/{}')
     array_name = format_string.format(0)
 
+    if quantity == "wss":
+        wss_dofs, wss_vertices = read_wss_wall(vector_data[first_data])
+        num_wall_vertices = len(vector_data[first_data]["mesh/geometry"])
+        if ids is None:
+            ids = np.arange(num_wall_vertices)
     if ids is None:
         ids = np.arange(vector_data[array_name].shape[0])
 
@@ -373,7 +402,10 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         vector_array_full = vector_data[array_name][:, :]
 
         # Get required data depending on whether pressure, displacement, or velocity
-        if quantity in {"p", "wss", "mps"}:
+        if quantity == "wss":
+            quantity_magnitude[:, idx_zeroed] = wss_vertex_magnitude(vector_array_full[:, 0], wss_dofs, wss_vertices,
+                                                                     num_wall_vertices)[ids]
+        elif quantity in {"p", "mps"}:
             quantity_magnitude[:, idx_zeroed] = vector_array_full[ids, 0]
         elif quantity in {"stress", "strain"}:
             # NOTE: here vector array is just one-d array and that's why we need to reshape it

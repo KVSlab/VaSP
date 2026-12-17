@@ -191,7 +191,9 @@ In the following, we will give an overview and explanations for each scripts.
    - **Purpose**: Focuses on postprocessing tasks involving HDF5 files, utilizing the `h5py` library.
    - **Contents**: Includes scripts for creating spectrograms, chromagrams, high-pass visualizations, spectra, and applying chroma filters, along with common H5PY-related postprocessing utilities.
 
-   - `create_spectrograms_chromagrams.py`, `create_spectrum.py` - Average spectrogram, chromagram and spectral bandness index (`vasp-create-spectrograms-chromagrams`), or power spectrum (`vasp-create-spectrum`), of a quantity (`-q d`, `v` or `p`) over nodes sampled in a region (`--sampling-region sphere` with `--fsi-region x y z r`, `domain` or `box`): solid nodes for `d`, fluid nodes for `v` and `p`, or the interface with `--interface-only`. `--component` picks `x`, `y`, `z`, `mag` or, by default, `all` (x, y and z together); pressure is a scalar, and `all` gives its values.
+   - `create_spectrograms_chromagrams.py`, `create_spectrum.py` - Average spectrogram, chromagram and spectral bandness index (`vasp-create-spectrograms-chromagrams`), or power spectrum (`vasp-create-spectrum`), of a quantity (`-q d`, `v`, `p` or `wss`) over nodes sampled in a region (`--sampling-region sphere` with `--fsi-region x y z r`, `domain` or `box`): solid nodes for `d`, fluid nodes for `v` and `p`, or the interface with `--interface-only`. `--component` picks `x`, `y`, `z`, `mag` or, by default, `all` (x, y and z together); pressure and WSS (its magnitude) are scalars, and `all` gives their values.
+
+   `-q wss` reads the WSS that `vasp-compute-hemo` writes to `Hemodynamic_indices/WSS.xdmf`, so run that first. Its samples are vertices of the fluid mesh's boundary in the sphere or box (not `domain`, whose markers are of the volume mesh), and their value is the magnitude of the WSS, averaged over the cells around the vertex.
    ```console
    vasp-create-spectrograms-chromagrams --folder /path/to/your/result -q d --start-time 0.951 --end-time 1.902
    ```
