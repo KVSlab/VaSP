@@ -22,7 +22,7 @@ from scipy.io import wavfile
 
 from vasp.postprocessing.postprocessing_h5py.chroma_filters import normalize, chroma_filterbank
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    cache_has_ids, read_npz_rows, get_surface_topology_coords, get_coords, get_interface_ids, \
+    cache_has_ids, read_npz_rows, get_wss_coords, get_coords, get_interface_ids, \
     get_domain_ids_specified_region
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 
@@ -197,6 +197,8 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     Returns:
         tuple: (Processed data type, DataFrame, Case name, Image folder, Hi-pass visualization folder).
     """
+    if quantity == "wss" and sampling_region == "domain":
+        raise ValueError("The domain markers are of the volume mesh: sample wss in a sphere or a box")
     if quantity in {"p", "wss"}:
         # Scalars (wss is cached as its magnitude): their only component is 'mag'
         if component not in {"all", "mag"}:
@@ -212,12 +214,11 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     mesh_name_suffix = "" if save_deg == 1 else "_refined"
     mesh_path = Path(mesh_path)
     mesh_path = mesh_path.with_name(f"{mesh_path.stem}{mesh_name_suffix}{mesh_path.suffix}")
-    mesh_path_fluid = mesh_path.with_name(f"{mesh_path.stem}_fluid.h5")  # Needed for formatting SPI data
 
     # The matrix of the sampling region only. Its own folder, since vasp-create-hi-pass-viz needs every node.
     formatted_data_folder_name = f"npz_{start_t}s_to_{end_t}s_stride_{stride}_save_deg_{save_deg}_region"
     formatted_data_folder = folder_path / formatted_data_folder_name
-    visualization_separate_domain_folder = folder_path / "Visualization_separate_domain"
+    hemodynamic_indices_folder = folder_path / "Hemodynamic_indices"  # WSS.xdmf of vasp-compute-hemo
     visualization_hi_pass_folder = folder_path / "Visualization_hi_pass"
 
     image_folder = folder_path / "Spectrograms"
@@ -226,8 +227,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     logging.info("\n--- Processing data and getting ID's")
 
     if quantity == "wss":
-        wss_output_file = visualization_separate_domain_folder / "WSS_ts.h5"
-        surface_elements, coords = get_surface_topology_coords(wss_output_file)
+        coords = get_wss_coords(hemodynamic_indices_folder)
     else:
         coords = get_coords(mesh_path)
 
@@ -266,8 +266,8 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
         raise ValueError(f"Invalid sampling method '{sampling_region}'. Please specify 'sphere', 'domain' or 'box'.")
 
     if quantity == "wss":
-        # For wss spectrogram, we use all the nodes within the sphere because the input df only includes the wall
-        region_ids = sphere_ids
+        # The wall vertices in the sphere or box (the input df only includes the wall)
+        region_ids = sphere_ids if sampling_region == "sphere" else box_ids
     elif interface_only:
         # Use only the interface IDs
         region_ids = interface_ids
@@ -326,7 +326,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
             logging.info(f'--- Formatted data already exists at: {formatted_data_path}\n')
         else:
             if quantity == "wss":
-                create_transformed_matrix(visualization_separate_domain_folder, formatted_data_folder, mesh_path_fluid,
+                create_transformed_matrix(hemodynamic_indices_folder, formatted_data_folder, mesh_path,
                                           case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride,
                                           ids=matrix_ids)
             else:
