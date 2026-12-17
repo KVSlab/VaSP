@@ -285,13 +285,14 @@ class HemodynamicIndices:
 
 def wall_submesh(
     mesh: dolfinx.mesh.Mesh, facet_tags: dolfinx.mesh.MeshTags, wall_tags: Sequence[int]
-) -> tuple[dolfinx.mesh.Mesh, dolfinx.mesh.EntityMap]:
-    """The owned facets tagged with any of ``wall_tags``, as a submesh."""
+) -> tuple[dolfinx.mesh.Mesh, dolfinx.mesh.EntityMap, npt.NDArray[np.int32]]:
+    """The owned facets tagged with any of ``wall_tags``, as a submesh, with its entity map and the parent
+    geometry node of each of its nodes."""
     fdim = mesh.topology.dim - 1
     facets = np.unique(np.hstack([facet_tags.find(tag) for tag in wall_tags])).astype(np.int32)
     facets = facets[facets < mesh.topology.index_map(fdim).size_local]
-    submesh, entity_map = dolfinx.mesh.create_submesh(mesh, fdim, facets)[:2]
-    return submesh, entity_map
+    submesh, entity_map, _, nodes = dolfinx.mesh.create_submesh(mesh, fdim, facets)
+    return submesh, entity_map, nodes
 
 
 def compute_hemodynamics(
@@ -304,7 +305,8 @@ def compute_hemodynamics(
 ) -> dict[str, float]:
     """Write the WSS of each selected step and the hemodynamic indices over them, on the fluid-solid interface
     (facet tag ``fsi``, a tag or a list). The WSS is that of the deformed wall, from the velocity and the
-    displacement; a run without displacement gives the WSS of the undeformed wall. Returns timings [s]."""
+    displacement; a run without displacement gives the WSS of the undeformed wall. ``wss.vtkhdf`` also holds
+    the displacement of the wall, to warp it by in ParaView. Returns timings [s]."""
     timings = {"setup": -time.perf_counter()}
     prm = read_parameters(paths.parameters)
     run = FSIOutput(paths.inputs, comm)
@@ -312,13 +314,14 @@ def compute_hemodynamics(
     if len(steps) < 2:
         raise ValueError(f"{len(steps)} steps selected: at least two are needed")
     wall_tags = np.atleast_1d(prm.facet_tags["fsi"]).astype(int)
-    wall, entity_map = wall_submesh(run.mesh, run.facet_tags, wall_tags)
+    wall, entity_map, wall_nodes = wall_submesh(run.mesh, run.facet_tags, wall_tags)
 
     v = dolfinx.fem.Function(run.function_space(3), name="velocity")
     deformed = all("displacement" in f.point_data_names for f in run.files)
     d = dolfinx.fem.Function(run.function_space(3), name="displacement") if deformed else None
     if not deformed and comm.rank == 0:
         print("No displacement in the run: WSS on the undeformed wall", flush=True)
+    d_wall = dolfinx.fem.Function(run.function_space(3, wall), name="displacement") if deformed else None
     V_wss = dolfinx.fem.functionspace(wall, ("DG", 0, (3,)))
     stress = Stress(v, V_wss, prm.mu_f, entity_map, cells=run.cell_tags.find(prm.fluid_tag), d=d)
     indices = HemodynamicIndices(V_wss)
@@ -344,6 +347,10 @@ def compute_hemodynamics(
         if save_wss:
             io4dolfinx.write_cell_data(wss_path, tau, time=step.time, mode=io4dolfinx.FileMode.append,
                                        backend_args=None, backend="vtkhdf")
+            if d is not None and d_wall is not None:
+                d_wall.x.array[:] = d.x.array.reshape(-1, 3)[wall_nodes].ravel()
+                io4dolfinx.write_point_data(wss_path, d_wall, time=step.time, mode=io4dolfinx.FileMode.append,
+                                            backend_args=None, backend="vtkhdf")
         t3 = time.perf_counter()
         timings["read"] += t1 - t0
         timings["wss"] += t2 - t1
