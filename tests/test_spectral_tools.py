@@ -17,7 +17,7 @@ import pytest
 
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    create_xdmf_file
+    create_xdmf_file, read_npz_rows
 from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum
 from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass, filter_time_data, \
     find_points_in_sphere, get_psd, get_spectrogram, read_spectrogram_data, shift_bit_length
@@ -98,6 +98,19 @@ def test_transformed_matrix_raises_instead_of_caching_zeros(legacy_run, tmp_path
         create_transformed_matrix(legacy_run / "Visualization", output, legacy_run / "Mesh" / "mesh.h5", "case", 0.0,
                                   0.1, "v", 1, 2)
     assert not list(output.glob("*.npz"))
+
+
+def test_transformed_matrix_sorts_the_ids(legacy_run, tmp_path):
+    """Unsorted ids with repeats give a cache of the sorted unique ids, from which any of them can be read."""
+    mesh = legacy_run / "Mesh" / "mesh.h5"
+    create_transformed_matrix(legacy_run / "Visualization", tmp_path / "full", mesh, "case", 0.0, 0.1, "v", 1, 2)
+    ids = np.array([40, 3, 17, 3, 25])
+    create_transformed_matrix(legacy_run / "Visualization", tmp_path / "some", mesh, "case", 0.0, 0.1, "v", 1, 2,
+                              ids=ids)
+    np.testing.assert_array_equal(np.load(tmp_path / "some" / "v_x.npz")["ids"], [3, 17, 25, 40])
+    df = read_npz_rows(tmp_path / "some" / "v_x.npz", ids)
+    np.testing.assert_array_equal(df.index, ids)
+    np.testing.assert_array_equal(df.to_numpy(), np.load(tmp_path / "full" / "v_x.npz")["component"][ids])
 
 
 def _sample(folder: Path, **kwargs):
