@@ -199,12 +199,15 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         fluid_domain_id (int or list): ID of the fluid domain
         solid_domain_id (int or list): ID of the solid domain
         stride (int): Stride for selecting timesteps.
-        ids (np.ndarray, optional): Sorted node IDs to make the matrix for (one row each), e.g. a sampling region.
-            Default is every node. Stored as ``ids`` in the npz files, except for stress and strain.
+        ids (np.ndarray, optional): Sorted node IDs to make the matrix for, e.g. a sampling region. Row i of each
+            file's ``component`` belongs to node ``ids[i]``, and the file stores the array as ``ids``. By default:
+            every node of the mesh at ``mesh_path`` for d, v and p, and every row of the data for wss and mps.
+            Not supported for stress and strain, whose rows are cells; their files have no ``ids``.
 
     Returns:
-        Tuple[float, dict[str, np.ndarray], dict[str, np.ndarray]]:
-            A tuple containing the time between files, dof_info_dict,
+        Tuple[float, Optional[dict[str, np.ndarray]], Optional[dict[str, np.ndarray]]]:
+            The time between files, and the dof information of the quantity and of its amplitude
+            (MaxPrincipalStrain), both None unless the quantity is wss, stress or strain.
     """
     logging.info(f"--- Creating matrix for case {case_name}...")
     input_path = Path(input_path)
