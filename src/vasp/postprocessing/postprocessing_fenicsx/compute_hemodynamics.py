@@ -305,11 +305,14 @@ def compute_hemodynamics(
 ) -> dict[str, float]:
     """Write the WSS of each selected step and the hemodynamic indices over them, on the fluid-solid interface
     (facet tag ``fsi``, a tag or a list). The WSS is that of the deformed wall, from the velocity and the
-    displacement; a run without displacement gives the WSS of the undeformed wall. ``wss.vtkhdf`` also holds
-    the displacement of the wall, to warp it by in ParaView. Returns timings [s]."""
+    displacement. ``wss.vtkhdf`` also holds the displacement of the wall, to warp it by in ParaView. Returns
+    timings [s]."""
     timings = {"setup": -time.perf_counter()}
     prm = read_parameters(paths.parameters)
     run = FSIOutput(paths.inputs, comm)
+    missing = [str(f.path) for f in run.files if "displacement" not in f.point_data_names]
+    if missing:
+        raise ValueError(f"No displacement in {', '.join(missing)}")
     steps = run.select_steps(start, end, stride)
     if len(steps) < 2:
         raise ValueError(f"{len(steps)} steps selected: at least two are needed")
@@ -317,11 +320,8 @@ def compute_hemodynamics(
     wall, entity_map, wall_nodes = wall_submesh(run.mesh, run.facet_tags, wall_tags)
 
     v = dolfinx.fem.Function(run.function_space(3), name="velocity")
-    deformed = all("displacement" in f.point_data_names for f in run.files)
-    d = dolfinx.fem.Function(run.function_space(3), name="displacement") if deformed else None
-    if not deformed and comm.rank == 0:
-        print("No displacement in the run: WSS on the undeformed wall", flush=True)
-    d_wall = dolfinx.fem.Function(run.function_space(3, wall), name="displacement") if deformed else None
+    d = dolfinx.fem.Function(run.function_space(3), name="displacement")
+    d_wall = dolfinx.fem.Function(run.function_space(3, wall), name="displacement")
     V_wss = dolfinx.fem.functionspace(wall, ("DG", 0, (3,)))
     stress = Stress(v, V_wss, prm.mu_f, entity_map, cells=run.cell_tags.find(prm.fluid_tag), d=d)
     indices = HemodynamicIndices(V_wss)
@@ -338,8 +338,7 @@ def compute_hemodynamics(
     for k, step in enumerate(steps):
         t0 = time.perf_counter()
         run.read("velocity", step, v)
-        if d is not None:
-            run.read("displacement", step, d)
+        run.read("displacement", step, d)
         t1 = time.perf_counter()
         tau = stress()
         indices.add(tau, step.time)
@@ -347,10 +346,9 @@ def compute_hemodynamics(
         if save_wss:
             io4dolfinx.write_cell_data(wss_path, tau, time=step.time, mode=io4dolfinx.FileMode.append,
                                        backend_args=None, backend="vtkhdf")
-            if d is not None and d_wall is not None:
-                d_wall.x.array[:] = d.x.array.reshape(-1, 3)[wall_nodes].ravel()
-                io4dolfinx.write_point_data(wss_path, d_wall, time=step.time, mode=io4dolfinx.FileMode.append,
-                                            backend_args=None, backend="vtkhdf")
+            d_wall.x.array[:] = d.x.array.reshape(-1, 3)[wall_nodes].ravel()
+            io4dolfinx.write_point_data(wss_path, d_wall, time=step.time, mode=io4dolfinx.FileMode.append,
+                                        backend_args=None, backend="vtkhdf")
         t3 = time.perf_counter()
         timings["read"] += t1 - t0
         timings["wss"] += t2 - t1
