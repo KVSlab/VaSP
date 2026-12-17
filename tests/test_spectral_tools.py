@@ -17,7 +17,7 @@ import pytest
 
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    create_xdmf_file, read_npz_rows
+    create_xdmf_file, get_wss_coords, read_npz_rows
 from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum
 from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass, filter_time_data, \
     find_points_in_sphere, get_psd, get_spectrogram, read_spectrogram_data, shift_bit_length
@@ -27,7 +27,7 @@ matplotlib.use("Agg")
 MESH = Path(__file__).parent / "test_data" / "cylinder" / "cylinder.h5"
 DT = 0.001
 NUM_STEPS = 256
-FREQUENCY = {"v": 100.0, "d": 150.0, "p": 200.0}
+FREQUENCY = {"v": 100.0, "d": 150.0, "p": 200.0, "wss": 250.0}
 
 
 def signal(quantity: str, coords: np.ndarray, t: float) -> np.ndarray:
@@ -111,6 +111,61 @@ def test_transformed_matrix_sorts_the_ids(legacy_run, tmp_path):
     df = read_npz_rows(tmp_path / "some" / "v_x.npz", ids)
     np.testing.assert_array_equal(df.index, ids)
     np.testing.assert_array_equal(df.to_numpy(), np.load(tmp_path / "full" / "v_x.npz")["component"][ids])
+
+
+def wss_magnitude(coords: np.ndarray, t: float) -> np.ndarray:
+    """|WSS| of write_wss: linear in space, so exact at the vertices in DG1, with an offset to keep its sign."""
+    return (2 + np.sin(2 * np.pi * FREQUENCY["wss"] * t)) * np.hypot(1 + 1e3 * coords[:, 0], np.hypot(0.5, 0.25))
+
+
+def write_wss(folder: Path, num_steps: int) -> None:
+    """Hemodynamic_indices/WSS.xdmf as vasp-compute-hemo writes it: a DG1 vector on the fluid mesh's boundary."""
+    dolfin = pytest.importorskip("dolfin")
+    mesh = dolfin.Mesh()
+    with dolfin.HDF5File(dolfin.MPI.comm_world, str(folder / "Mesh" / "mesh.h5"), "r") as f:
+        f.read(mesh, "mesh", False)
+        domains = dolfin.MeshFunction("size_t", mesh, mesh.topology().dim())
+        f.read(domains, "domains")
+    wall = dolfin.BoundaryMesh(dolfin.SubMesh(mesh, domains, 1), "exterior")
+    shape = "(2 + sin(2*pi*f*t))"
+    tau = dolfin.Expression((f"{shape}*(1 + 1e3*x[0])", f"{shape}*0.5", f"{shape}*0.25"), f=FREQUENCY["wss"], t=0.0,
+                            degree=1)
+    function = dolfin.Function(dolfin.VectorFunctionSpace(wall, "DG", 1))
+    function.rename("WSS", "WSS")
+    with dolfin.XDMFFile(dolfin.MPI.comm_world, str(folder / "Hemodynamic_indices" / "WSS.xdmf")) as xdmf:
+        for k in range(num_steps):
+            tau.t = (k + 1) * DT
+            function.interpolate(tau)
+            xdmf.write_checkpoint(function, "WSS", tau.t, dolfin.XDMFFile.Encoding.HDF5, append=k > 0)
+
+
+@pytest.fixture
+def wss_run(legacy_run: Path) -> Path:
+    write_wss(legacy_run, 120)
+    return legacy_run
+
+
+def test_wss_matrix_holds_the_magnitude_at_the_wall_vertices(wss_run, tmp_path):
+    """The cache of vasp-compute-hemo's DG1 WSS holds |WSS| at each wall vertex, by default at every one."""
+    hemo = wss_run / "Hemodynamic_indices"
+    coords = get_wss_coords(hemo)
+    create_transformed_matrix(hemo, tmp_path, wss_run / "Mesh" / "mesh.h5", "case", 0.0, 0.1, "wss", 1, 2)
+    with np.load(tmp_path / "wss_mag.npz") as cache:
+        np.testing.assert_array_equal(cache["ids"], np.arange(len(coords)))
+        steps = np.arange(cache["component"].shape[1])
+        expected = np.stack([wss_magnitude(coords, (k + 1) * DT) for k in steps], axis=1)
+        np.testing.assert_allclose(cache["component"], expected, rtol=1e-12)
+
+
+def test_create_spectrum_of_wss_peaks_at_the_frequency(wss_run, monkeypatch):
+    _run_tool(monkeypatch, create_spectrum.main, wss_run, "-q", "wss", "--end-time", "0.1", "--fsi-region", "0", "0",
+              "0", "0.0006")
+    csv, = (wss_run / "Spectrograms").glob("wss_*psd*.csv")
+    freqs, log_psd = np.loadtxt(csv, delimiter=",").T
+    assert abs(freqs[np.argmax(log_psd)] - FREQUENCY["wss"]) <= freqs[1]
+    # Only the wall vertices in the sphere are sampled, and the volume mesh's domains say nothing about the wall
+    with pytest.raises(ValueError, match="sphere or a box"):
+        _sample(wss_run, quantity="wss", component="mag", sampling_region="domain")
 
 
 def _sample(folder: Path, **kwargs):
