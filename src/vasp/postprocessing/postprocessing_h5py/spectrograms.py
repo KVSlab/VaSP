@@ -187,7 +187,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
             y_min, y_max, z_min, z_max]. The box is defined by the minimum and maximum values of x, y, and z.
         quantity (str): Quantity to postprocess.
         interface_only (bool): Whether to include only interface ID's.
-        component (str): Component of the data to be visualized ('mag' for p and wss, whatever is given).
+        component (str): Component of the data to be visualized.
         point_ids (int): List of Point IDs (used when sampling_method="PointList").
         sampling_method (str): Method for sampling data ("RandomPoint", "PointList", or "Spatial").
         fluid_domain_id (int or list): ID of the fluid domain
