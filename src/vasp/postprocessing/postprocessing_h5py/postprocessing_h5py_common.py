@@ -358,7 +358,7 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     # indices don't follow from dt: go through all of them, and select by time below
     if quantity in {"wss", "stress", "strain"}:
         start = 0
-        stop = num_ts - 1
+        stop = num_ts
 
     # The timesteps within the desired timeframe and with the correct stride: one column each
     selected_steps = [i for i in range(start, min(stop, num_ts)) if start_t <= time_ts[i] <= end_t and i % stride == 0]
