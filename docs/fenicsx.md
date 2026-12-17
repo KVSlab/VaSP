@@ -35,7 +35,8 @@ vaspx-convert-mesh my_mesh.h5                # writes my_mesh_tagged.xdmf and my
 vaspx-convert-mesh my_mesh.h5 out/mesh.xdmf  # or another name
 ```
 
-It needs only `h5py`, so it also runs in the legacy environment. The output is never named `my_mesh.xdmf`,
+It takes any cell type of legacy dolfin (intervals, triangles, quadrilaterals, tetrahedra, hexahedra), as named in
+the file. It needs only `h5py`, so it also runs in the legacy environment. The output is never named `my_mesh.xdmf`,
 because its data would then go to `my_mesh.h5`, the input. A mesh without `domains` and `boundaries`, such as
 the `*_fluid_only.h5` of `vasp-separate-mesh`, is refused.
 
