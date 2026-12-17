@@ -37,7 +37,7 @@ SCALE = {"TAWSS": MU, "OSI": 1.0, "RRT": 1 / MU, "ECAP": 1 / MU, "TWSSG": MU}
 
 
 def write_cube_run(folder: Path, times, g) -> int:
-    """A run folder on a unit cube of tetrahedra, all fluid, with the velocity above at ``times`` and no
+    """A run folder on a unit cube of tetrahedra, all fluid, with the velocity above at ``times`` and a zero
     displacement. Facet tags: the wall z = 0, the caps x = 0 and x = 1, and the other faces. Returns the number of
     wall facets."""
     import io4dolfinx
@@ -72,13 +72,15 @@ def write_cube_run(folder: Path, times, g) -> int:
     io4dolfinx.write_meshtags(path, mesh2, cell_tags, meshtag_name="domains", backend="vtkhdf")
     io4dolfinx.write_meshtags(path, mesh2, facet_tags, meshtag_name="boundaries", backend="vtkhdf")
     u = dolfinx.fem.Function(scifem.mesh.create_geometry_function_space(mesh2, 3), name="velocity")
+    d = dolfinx.fem.Function(u.function_space, name="displacement")
     z = mesh2.geometry.x[:, 2]
     for t in times:
         u_values = np.zeros((len(z), 3))
         u_values[:, 0] = g(t) * (z - z**2 / 2)
         u.x.array[:] = u_values.ravel()
-        io4dolfinx.write_point_data(path, u, time=t, mode=io4dolfinx.FileMode.append, backend_args=None,
-                                    backend="vtkhdf")
+        for f in (u, d):
+            io4dolfinx.write_point_data(path, f, time=t, mode=io4dolfinx.FileMode.append, backend_args=None,
+                                        backend="vtkhdf")
     owned = facets < mesh.topology.index_map(fdim).size_local
     return comm.allreduce(int(np.count_nonzero((values == WALL) & owned)), op=MPI.SUM)
 
