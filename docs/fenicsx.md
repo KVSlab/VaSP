@@ -326,8 +326,8 @@ Differences from `vasp-create-hi-pass-viz`:
   field and the amplitude; it makes no plot.
 
 On the 100k-cell aneurysm (101 steps at 1 kHz), with `--amplitude`, displacement (44,740 nodes) took 3.6 s on one
-rank and 2.6 s on four, velocity (84,331 nodes) 5.5 s and 3.4 s, and strain 17 s and 7.8 s; most of it is
-writing. The legacy tool's per-node loops alone would take about 80 s, 150 s and 480 s on the same data.
+rank and 2.6 s on four, velocity (84,331 nodes) 5.5 s and 3.4 s, and strain (26,730 cells) 5.5 s and 3.4 s; most of
+it is writing. The legacy tool's per-node loops alone would take about 80 s, 150 s and 120 s on the same data.
 
 ## What replaces the legacy mesh and HDF5 steps
 
