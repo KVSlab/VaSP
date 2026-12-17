@@ -325,23 +325,23 @@ def read_wall_values(path: Path, name: str, step: int = 0):
         return f.read_cell_data(name, step), f.points()[connectivity[offsets[:-1, None] + np.arange(3)]]
 
 
-@pytest.mark.parametrize("displacement", ["none", "zero", "affine"])
+@pytest.mark.parametrize("displacement", ["zero", "affine"])
 def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path, displacement):
     """Poiseuille flow along y in the cylinder. P2 holds it exactly, so the WSS of each wall triangle is that of
     the exact gradient at its midpoint with its normal, and about 2 mu U / R in the flow direction. With the
-    amplitude reversing in time, OSI is the same closed form everywhere. A run without displacement, or with a
-    zero one, gives the WSS of the undeformed wall. An affine displacement d = B X keeps the wall triangles flat
-    and the WSS linear on them, so the midpoint value is exact with grad(v) F^-1 and the normal F^-T N/|F^-T N|.
-    The WSS file holds the displacement of the wall at each step, if the run has one."""
+    amplitude reversing in time, OSI is the same closed form everywhere. A zero displacement gives the WSS of the
+    undeformed wall. An affine displacement d = B X keeps the wall triangles flat and the WSS linear on them, so
+    the midpoint value is exact with grad(v) F^-1 and the normal F^-T N/|F^-T N|. The WSS file holds the
+    displacement of the wall at each step."""
     from mpi4py import MPI
 
     from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import main
 
     R, U, mu = 0.5e-3, 0.2, 3.5e-3
     amplitudes, times = np.array([1.0, 0.5, -0.25]), np.array([0.001, 0.002, 0.004])
-    B = {"none": None, "zero": np.zeros((3, 3)),
+    B = {"zero": np.zeros((3, 3)),
          "affine": np.array([[0.1, 0.05, -0.08], [0.02, -0.12, 0.06], [0.07, 0.03, 0.09]])}[displacement]
-    F_inv = np.linalg.inv(np.eye(3) + (B if B is not None else 0))
+    F_inv = np.linalg.inv(np.eye(3) + B)
     folder = shared_tmp_path / f"poiseuille_{displacement}"
     write_poiseuille_run(cylinder_run / "fsi.vtkhdf", folder, amplitudes, times, R, U, B)
     main(["--folder", str(folder)])
@@ -361,7 +361,7 @@ def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path, displace
         F = -mu * np.einsum("kij,kj->ki", grad_v + grad_v.transpose(0, 2, 1), n)
         expected = F - np.sum(F * n, axis=1)[:, None] * n
         np.testing.assert_allclose(wss, expected, atol=1e-10 * mu * U / R)
-        if B is None or not B.any():
+        if not B.any():
             area = 0.5 * np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
                                         axis=1)
             mean_wss = np.sum(wss * area[:, None], axis=0) / area.sum()
@@ -370,12 +370,8 @@ def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path, displace
         from vasp.postprocessing.vtkhdf import VTKHDFFile
 
         with VTKHDFFile(output / "wss.vtkhdf") as f:
-            if B is None:
-                assert "displacement" not in f.point_data_names
-            else:
-                for step in range(len(times)):
-                    np.testing.assert_allclose(f.read_point_data("displacement", step), f.points() @ B.T,
-                                               atol=1e-14)
+            for step in range(len(times)):
+                np.testing.assert_allclose(f.read_point_data("displacement", step), f.points() @ B.T, atol=1e-14)
         with VTKHDFFile(output / "hemodynamic_indices.vtkhdf") as f:
             assert f.point_data_names == []
 
@@ -385,3 +381,13 @@ def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path, displace
         mean_c, mean_abs_c = [0.5 * np.sum((f[1:] + f[:-1]) * dt) / (times[-1] - times[0]) for f in (c, abs(c))]
         np.testing.assert_allclose(tawss[:, 0], mean_abs_c * np.linalg.norm(expected, axis=1), rtol=1e-10)
         np.testing.assert_allclose(osi, 0.5 * (1 - abs(mean_c) / mean_abs_c), rtol=1e-10)
+
+
+def test_compute_hemodynamics_requires_displacement(cylinder_run, shared_tmp_path):
+    """A run without displacement is refused: the run-folder format requires it."""
+    from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import main
+
+    folder = shared_tmp_path / "poiseuille_no_displacement"
+    write_poiseuille_run(cylinder_run / "fsi.vtkhdf", folder, [1.0, 0.5], [0.001, 0.002], 0.5e-3, 0.2)
+    with pytest.raises(ValueError, match="No displacement in .*fsi.vtkhdf"):
+        main(["--folder", str(folder)])
