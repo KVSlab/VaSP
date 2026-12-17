@@ -171,7 +171,8 @@ Output, in `--output` (default `<run>/postprocessing/`):
 
 Both are written with io4dolfinx on the solid cells of the run's mesh, with the fields as cell data. A step takes
 20 values per solid cell, 160 bytes: a run with 26,730 solid cells (of 86,699) writes 4.3 MB per step, against
-6.8 MB per step for its input.
+6.8 MB per step for its input. On that run (101 steps) the tool took 10 s on one rank and 7 s on four or eight;
+the legacy `vasp-compute-stress` took 46 s on eight.
 
 (fenicsx:materials)=
 
