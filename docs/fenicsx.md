@@ -131,7 +131,8 @@ the same cases on the legacy tool, which fails them.
 
 Output, in `<run>/postprocessing/`, as cell data on the wall triangles:
 
-- `wss.vtkhdf`: `WSS` at every selected step (left out with `--no-wss`)
+- `wss.vtkhdf`: `WSS` at every selected step (left out with `--no-wss`), and the run's `displacement` of the wall
+  as point data, to show the deformed wall with ParaView's Warp By Vector
 - `hemodynamic_indices.vtkhdf`: `TAWSS`, `OSI`, `RRT`, `ECAP` and `TWSSG`, at the time of the last step
 
 On the 100k aneurysm mesh (4455 wall triangles, 101 steps), the tool takes about 3.5 s on 1–8 ranks,

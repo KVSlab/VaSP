@@ -331,7 +331,8 @@ def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path, displace
     the exact gradient at its midpoint with its normal, and about 2 mu U / R in the flow direction. With the
     amplitude reversing in time, OSI is the same closed form everywhere. A run without displacement, or with a
     zero one, gives the WSS of the undeformed wall. An affine displacement d = B X keeps the wall triangles flat
-    and the WSS linear on them, so the midpoint value is exact with grad(v) F^-1 and the normal F^-T N/|F^-T N|."""
+    and the WSS linear on them, so the midpoint value is exact with grad(v) F^-1 and the normal F^-T N/|F^-T N|.
+    The WSS file holds the displacement of the wall at each step, if the run has one."""
     from mpi4py import MPI
 
     from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import main
@@ -365,6 +366,18 @@ def test_compute_hemodynamics_poiseuille(cylinder_run, shared_tmp_path, displace
                                         axis=1)
             mean_wss = np.sum(wss * area[:, None], axis=0) / area.sum()
             np.testing.assert_allclose(mean_wss, [0, 2 * mu * U / R, 0], rtol=0.05, atol=0.002 * mu * U / R)
+
+        from vasp.postprocessing.vtkhdf import VTKHDFFile
+
+        with VTKHDFFile(output / "wss.vtkhdf") as f:
+            if B is None:
+                assert "displacement" not in f.point_data_names
+            else:
+                for step in range(len(times)):
+                    np.testing.assert_allclose(f.read_point_data("displacement", step), f.points() @ B.T,
+                                               atol=1e-14)
+        with VTKHDFFile(output / "hemodynamic_indices.vtkhdf") as f:
+            assert f.point_data_names == []
 
         tawss, _ = read_wall_values(output / "hemodynamic_indices.vtkhdf", "TAWSS")
         osi, _ = read_wall_values(output / "hemodynamic_indices.vtkhdf", "OSI")
