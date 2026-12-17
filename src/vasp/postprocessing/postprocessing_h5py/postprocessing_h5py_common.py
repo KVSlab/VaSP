@@ -72,7 +72,7 @@ def read_wss_wall(group: h5py.Group) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def wss_vertex_magnitude(vector: np.ndarray, dofs: np.ndarray, vertices: np.ndarray, num_vertices: int) -> np.ndarray:
-    """|WSS| at each wall vertex: the mean of the DG1 magnitudes of the vertex's cells there."""
+    """The magnitude of the WSS at each wall vertex: the mean of the DG1 magnitudes of the vertex's cells there."""
     magnitude = LA.norm(vector[dofs], axis=-1)
     total = np.bincount(vertices.ravel(), magnitude.ravel(), minlength=num_vertices)
     return total / np.bincount(vertices.ravel(), minlength=num_vertices)
@@ -225,7 +225,7 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         ids (np.ndarray, optional): Node IDs to make the matrix for, e.g. a sampling region; sorted and deduplicated
             first. Row i of each file's ``component`` belongs to node ``ids[i]``, stored as ``ids``. By default:
             every node of the mesh at ``mesh_path`` for d, v and p, every wall vertex for wss, and every row of the
-            data for mps. The wss matrix holds |WSS| at each wall vertex of WSS.h5.
+            data for mps. The wss matrix holds the magnitude of the WSS at each wall vertex of WSS.h5.
             Not supported for stress and strain, whose rows are the DG1 nodes of a tensor (one per cell corner, in
             dof order); their files have no ``ids``.
 
