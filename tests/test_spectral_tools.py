@@ -65,6 +65,15 @@ def legacy_run(tmp_path: Path) -> Path:
     return write_legacy_run(tmp_path / "case" / "results")
 
 
+def is_compressed(npz: Path) -> bool:
+    """Whether np.savez_compressed wrote the npz file rather than np.savez.
+
+    An npz file is a zip archive of .npy files, and zip records for each file whether it was compressed.
+    """
+    with zipfile.ZipFile(npz) as archive:
+        return any(entry.compress_type != zipfile.ZIP_STORED for entry in archive.infolist())
+
+
 def _coords(folder: Path) -> np.ndarray:
     with h5py.File(folder / "Mesh" / "mesh.h5") as f:
         return f["mesh/coordinates"][:]
@@ -82,9 +91,10 @@ def test_transformed_matrix_has_a_column_per_step(legacy_run, tmp_path, stride):
     assert x.shape == (len(_coords(legacy_run)), len(steps))
     expected = np.stack([signal("v", _coords(legacy_run), (i + 1) * DT)[:, 0] for i in steps], axis=1)
     np.testing.assert_allclose(x, expected, rtol=1e-14, atol=0)
-    # The cache is written uncompressed: zlib took most of the time, for little gain on simulation data
-    with zipfile.ZipFile(output / "v_x.npz") as cache:
-        assert all(info.compress_type == zipfile.ZIP_STORED for info in cache.infolist())
+    # The cache is written uncompressed, with np.savez: zlib took most of the time, for little gain on simulation data
+    assert not is_compressed(output / "v_x.npz")
+    np.savez_compressed(tmp_path / "compressed.npz", component=x)
+    assert is_compressed(tmp_path / "compressed.npz")
 
 
 def test_transformed_matrix_raises_instead_of_caching_zeros(legacy_run, tmp_path):
