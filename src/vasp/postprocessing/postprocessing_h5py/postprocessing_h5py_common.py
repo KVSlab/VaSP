@@ -354,11 +354,11 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     else:
         start = 0
         stop = num_ts
-    # In case of post-processed data, start-t and end-t are depend on how the user run `create_hdf5.py`
-    # Therefore, we need to set start and stop based on the number of timesteps in the h5 files
+    # wss, stress and strain hold the steps vasp-compute-hemo or vasp-compute-stress processed, so their
+    # indices don't follow from dt: go through all of them, and select by time below
     if quantity in {"wss", "stress", "strain"}:
         start = 0
-        stop = num_ts - 1
+        stop = num_ts
 
     # The timesteps within the desired timeframe and with the correct stride: one column each
     selected_steps = [i for i in range(start, min(stop, num_ts)) if start_t <= time_ts[i] <= end_t and i % stride == 0]

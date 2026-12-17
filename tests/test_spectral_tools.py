@@ -28,6 +28,7 @@ MESH = Path(__file__).parent / "test_data" / "cylinder" / "cylinder.h5"
 DT = 0.001
 NUM_STEPS = 256
 FREQUENCY = {"v": 100.0, "d": 150.0, "p": 200.0, "wss": 250.0}
+NUM_WSS_STEPS = 120
 
 
 def signal(quantity: str, coords: np.ndarray, t: float) -> np.ndarray:
@@ -151,18 +152,19 @@ def write_wss(folder: Path, num_steps: int) -> None:
 
 @pytest.fixture
 def wss_run(legacy_run: Path) -> Path:
-    write_wss(legacy_run, 120)
+    write_wss(legacy_run, NUM_WSS_STEPS)
     return legacy_run
 
 
 def test_wss_matrix_holds_the_magnitude_at_the_wall_vertices(wss_run, tmp_path):
-    """The cache of vasp-compute-hemo's DG1 WSS holds |WSS| at each wall vertex, by default at every one."""
+    """The cache of vasp-compute-hemo's DG1 WSS holds |WSS| at each wall vertex, by default at every one, and at
+    every step of the time window, the file's last step included."""
     hemo = wss_run / "Hemodynamic_indices"
     coords = get_wss_coords(hemo)
-    create_transformed_matrix(hemo, tmp_path, wss_run / "Mesh" / "mesh.h5", "case", 0.0, 0.1, "wss", 1, 2)
+    create_transformed_matrix(hemo, tmp_path, wss_run / "Mesh" / "mesh.h5", "case", 0.0, 1.0, "wss", 1, 2)
     with np.load(tmp_path / "wss_mag.npz") as cache:
         np.testing.assert_array_equal(cache["ids"], np.arange(len(coords)))
-        steps = np.arange(cache["component"].shape[1])
+        steps = np.arange(NUM_WSS_STEPS)
         expected = np.stack([wss_magnitude(coords, (k + 1) * DT) for k in steps], axis=1)
         np.testing.assert_allclose(cache["component"], expected, rtol=1e-12)
 
