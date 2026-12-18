@@ -34,6 +34,7 @@ vaspx-compute-hemo = "vasp.postprocessing.postprocessing_fenicsx.compute_hemodyn
 vasp-create-spectrograms-chromagrams = "vasp.postprocessing.postprocessing_h5py.create_spectrograms_chromagrams:main"
 vasp-create-spectrum = "vasp.postprocessing.postprocessing_h5py.create_spectrum:main"
 vasp-create-hi-pass-viz = "vasp.postprocessing.postprocessing_h5py.create_hi_pass_viz:main"
+vaspx-create-separate-domain-viz = "vasp.postprocessing.postprocessing_fenicsx.create_separate_domain_visualization:main"
 vaspx-convert-mesh = "vasp.preprocessing.convert_mesh:main"
 
 [project.optional-dependencies]
