@@ -29,7 +29,8 @@ class VTKHDFFile:
         self._file = h5py.File(self.path, "r")
         root = self._file["VTKHDF"]
         self._grid = root[block]
-        # io4dolfinx >= 2.4 writes Steps at the root of a multiblock file, older versions in the block
+        # io4dolfinx writes Steps in each block of a multiblock file and links /VTKHDF/Steps to the first block's;
+        # the root's is the fallback for other writers
         self._steps = self._grid["Steps"] if "Steps" in self._grid else root["Steps"]
         self.times: npt.NDArray[np.float64] = self._steps["Values"][:]
 
