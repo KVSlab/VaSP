@@ -210,7 +210,8 @@ mpirun -n 4 vaspx-create-separate-domain-viz --folder <run> --start-time 0.951 -
 It writes `fluid.vtkhdf` and `solid.vtkhdf` in the output folder, each with the submesh of its domain (degree 2,
 as in `fsi.vtkhdf`) and the selected fields at the selected steps. The values are those of `fsi.vtkhdf` at the
 same nodes, copied, not interpolated. The solid is the cells of every solid tag of `parameters.json`; when there
-are several (one per material), the file also holds them as the cell tags `domains`.
+are several (one per material), the file also holds them as the cell tags `domains`. If no cell has the tags of
+a domain, as after a typo in `parameters.json`, the tool stops before writing anything.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -222,8 +223,8 @@ are several (one per material), the file also holds them as the cell tags `domai
 The fields are `displacement`, `velocity` and `pressure`. To see the deformed wall, apply ParaView's *Warp By
 Vector* to `displacement`; add `displacement` (the mesh motion) to `--fluid-fields` to do the same for the fluid.
 
-On a 100k-cell aneurysm (120,123 nodes, 101 steps) it took 4.6 s on one rank and 3.2 s on four, and wrote
-390 MB.
+On the 100k aneurysm mesh (86,699 cells, 120,123 nodes, 101 steps) it took 4.6 s on one rank and 3.2 s on
+four, and wrote 390 MB.
 
 ## What replaces the legacy mesh and HDF5 steps
 
