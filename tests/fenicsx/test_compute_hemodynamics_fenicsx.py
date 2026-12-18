@@ -428,10 +428,12 @@ def test_compute_hemodynamics_requires_displacement(cylinder_run, shared_tmp_pat
 
 
 def test_compute_hemodynamics_no_wss(cylinder_run, shared_tmp_path):
-    """With --no-wss there is no wss.vtkhdf, not even a stale one from an earlier run."""
+    """With --no-wss there is no wss.vtkhdf, not even a stale one from an earlier run, and the indices are stamped
+    with the time of the last selected step."""
     from mpi4py import MPI
 
     from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import main
+    from vasp.postprocessing.vtkhdf import VTKHDFFile
 
     comm = MPI.COMM_WORLD
     folder = shared_tmp_path / "poiseuille_no_wss"
@@ -442,7 +444,8 @@ def test_compute_hemodynamics_no_wss(cylinder_run, shared_tmp_path):
         output.mkdir()
         (output / "wss.vtkhdf").write_text("from an earlier run")
     comm.barrier()
-    main(["--folder", str(folder), "--no-wss"])
+    main(["--folder", str(folder), "--no-wss", "--end-time", str(times[1])])
     comm.barrier()
     assert not (output / "wss.vtkhdf").exists()
-    assert (output / "hemodynamic_indices.vtkhdf").exists()
+    with VTKHDFFile(output / "hemodynamic_indices.vtkhdf") as f:
+        np.testing.assert_array_equal(f.times, [times[1]])

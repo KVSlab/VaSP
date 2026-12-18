@@ -310,7 +310,8 @@ def compute_hemodynamics(
     """Write the WSS of each selected step and the hemodynamic indices over them, on the fluid-solid interface
     (facet tag ``fsi``, a tag or a list). The WSS is that of the deformed wall, from the velocity and the
     displacement. ``wss.vtkhdf`` also holds the displacement of the wall, to warp it by in ParaView; with
-    ``save_wss=False`` it is not written, and one from an earlier run is removed. Returns timings [s]."""
+    ``save_wss=False`` it is not written, and one from an earlier run is removed. The indices are written at the
+    time of the last selected step. Returns timings [s]."""
     timings = {"setup": -time.perf_counter()}
     prm = read_parameters(paths.parameters)
     run = FSIOutput(paths.inputs, comm)
