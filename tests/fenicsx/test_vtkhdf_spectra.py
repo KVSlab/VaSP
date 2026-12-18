@@ -173,11 +173,17 @@ def test_wss_spectrum(sine_run, output):
 
     hemo = sine_run.parent / "hemo"
     compute_hemo(["--folder", str(sine_run), "--output", str(hemo)])
-    vs.main_spectrum(["--folder", str(sine_run), "--output", str(output), "-q", "wss", "--wss-input",
-                      str(hemo / "wss.vtkhdf"), "--fsi-region", "0", "0", "0", "0.001", "--n-samples", "20"])
+    options = ["--folder", str(sine_run), "--output", str(output), "-q", "wss", "--wss-input",
+               str(hemo / "wss.vtkhdf"), "--fsi-region", "0", "0", "0", "0.001", "--n-samples", "20"]
+    vs.main_spectrum(options)
     samples = np.load(output / "spectral_samples_wall.npz")["coords"]
     with VTKHDFFile(hemo / "wss.vtkhdf") as f:
         midpoints = vs.cell_midpoints(f)
     assert all(np.any(np.all(midpoints == c, axis=1)) for c in samples)
-    csv = output / "spectrograms" / f"wss_all_n_samples_20_psd_no_filter_{sine_run.name}.csv"
+    # The magnitude by default, as in the legacy tool; the magnitude of a sine oscillates at twice its frequency
+    csv = output / "spectrograms" / f"wss_mag_n_samples_20_psd_no_filter_{sine_run.name}.csv"
+    assert abs(_peak(csv) - 2 * FREQUENCY["velocity"]) <= 1 / (NUM_STEPS * DT)
+    # A component when asked for
+    vs.main_spectrum(options + ["--component", "x"])
+    csv = output / "spectrograms" / f"wss_x_n_samples_20_psd_no_filter_{sine_run.name}.csv"
     assert abs(_peak(csv) - FREQUENCY["velocity"]) <= 1 / (NUM_STEPS * DT)

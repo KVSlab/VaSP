@@ -176,7 +176,8 @@ def sampling_window(steps: Sequence[Step]) -> tuple[float, float]:
 
 
 def component_frame(values: npt.NDArray[np.float64], component: str) -> pd.DataFrame:
-    """Rows of the samples for ``component``: x, y, z, mag, or all (the x, then the y, then the z rows)."""
+    """Rows of the samples for ``component``: x, y, z, mag, or all (the x, then the y, then the z rows). A scalar
+    has mag only, also with all."""
     if values.shape[2] == 1:
         if component not in {"all", "mag"}:
             raise ValueError(f"A scalar has no component '{component}': use 'mag' or 'all'")
@@ -226,9 +227,10 @@ def spectral_data(inputs: Sequence[str | Path], samples_path: Path, quantity: st
     finally:
         for f in files:
             f.close()
+    if values.shape[2] == 1 or (quantity == "wss" and component == "all"):
+        # The WSS is sampled as its magnitude, as in the legacy tool, unless a component is asked for
+        component = "mag" if component == "all" else component
     df = component_frame(values, component)
-    if values.shape[2] == 1:
-        component = "mag"
     name = f"{quantity}_{component}_n_samples_{len(coords)}" if sampling_method == "RandomPoint" \
         else f"{quantity}_{component}_points_{len(coords)}"
     return SpectralData(df, name, start_t, end_t)
@@ -244,7 +246,8 @@ def parse_arguments(argv: Sequence[str] | None, description: str) -> argparse.Na
     parser.add_argument("--wss-input", type=Path, nargs="+",
                         help=f"WSS files in time order (default <output>/{WSS_NAME})")
     parser.add_argument("--component", default="all",
-                        help="x, y, z, mag (magnitude) or all (x, y and z together); a scalar has mag only")
+                        help="x, y, z, mag (magnitude) or all (x, y and z together); p has mag only, and wss is "
+                             "sampled as its magnitude with all, as in the legacy tool")
     parser.add_argument("--sampling-region", default="sphere", choices=["sphere", "domain", "box"],
                         help="sample in a sphere, in the cells of the sampling domain ids, or in a box")
     parser.add_argument("--fsi-region", type=float, nargs="+",

@@ -251,7 +251,7 @@ only those rows of each step, so it needs no cache. The selected steps must be e
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-q`, `--quantity` | `v` | `d`, `v`, `p` or `wss` |
-| `--component` | `all` | `x`, `y`, `z`, `mag` or `all` (x, y and z together); `p` has `mag` only, also with `all` |
+| `--component` | `all` | `x`, `y`, `z`, `mag` or `all` (x, y and z together); `p` has `mag` only, also with `all`, and `wss` is its magnitude with `all`, as in the legacy tool (the default color range is for the magnitude) |
 | `-st`, `--start-time`, `-et`, `--end-time`, `--stride` | every step | time window, ends included |
 | `--sampling-region` | `sphere` | `sphere` or `box` (both need `--fsi-region`), or `domain` (the sampling domain ids) |
 | `--fsi-region` | | sphere: `x y z r`; box: `x_min x_max y_min y_max z_min z_max` |
