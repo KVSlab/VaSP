@@ -342,3 +342,19 @@ def test_hi_pass_viz_remakes_a_stale_cache(legacy_run, monkeypatch, caplog):
     with caplog.at_level("INFO"):
         create_hi_pass_viz.main()
     assert "already exists" in caplog.text and "making it again" not in caplog.text
+
+
+@pytest.mark.parametrize("sampling_region, fsi_region", [("sphere", [0.0, 0.0, 0.0, 0.0006]),
+                                                         ("box", [-4e-4, 4e-4, -4e-4, 4e-4, -6e-4, 6e-4])])
+def test_interface_only_samples_the_interface_in_the_region(legacy_run, sampling_region, fsi_region):
+    fluid_ids, solid_ids, _ = get_domain_ids(legacy_run / "Mesh" / "mesh.h5", 1, 2)
+    interface = np.intersect1d(fluid_ids, solid_ids)
+    _, df, *_ = _sample(legacy_run, sampling_region=sampling_region, fsi_region=fsi_region, interface_only=True,
+                        n_samples=10)
+    samples = df.index.to_numpy()
+    assert len(samples) == 10 and np.all(np.isin(samples, interface))
+    coords = _coords(legacy_run)[samples]
+    if sampling_region == "sphere":
+        assert np.all(np.linalg.norm(coords, axis=1) < fsi_region[3])
+    else:
+        assert np.all((coords > fsi_region[0::2]) & (coords < fsi_region[1::2]))

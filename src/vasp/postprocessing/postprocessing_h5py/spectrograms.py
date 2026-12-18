@@ -255,13 +255,14 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     elif sampling_region == "box":
         x_min, x_max, y_min, y_max, z_min, z_max = fsi_region
         fluid_ids, solid_ids, all_ids = get_domain_ids(mesh_path, fluid_domain_id, solid_domain_id)
+        interface_ids = get_interface_ids(mesh_path, fluid_domain_id, solid_domain_id)
         box_ids = find_points_in_box(x_min, x_max, y_min, y_max, z_min, z_max, coords)
 
         # Get nodes in box only
         all_ids = np.intersect1d(box_ids, all_ids)
         fluid_ids = np.intersect1d(box_ids, fluid_ids)
         solid_ids = np.intersect1d(box_ids, solid_ids)
-
+        interface_ids = np.intersect1d(box_ids, interface_ids)
     else:
         raise ValueError(f"Invalid sampling method '{sampling_region}'. Please specify 'sphere', 'domain' or 'box'.")
 
