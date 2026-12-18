@@ -9,19 +9,29 @@ from fenicsx_compat.mesh import submesh_to_parent
 import ufl
 
 
+def _cpp_topology(topology):
+    """The C++ topology of a topology, given as the Python wrapper or as the C++ object.
+
+    dolfinx 0.11 has no ``__eq__`` on the Python ``Topology`` wrapper, so two wrappers of one
+    topology compare unequal there; comparing the C++ objects works on every version.
+    """
+    return getattr(topology, "_cpp_object", topology)
+
+
 class InterpolateDG:
-    """Interpolate a function from a DG function space to a subspace."""
+    """Interpolate an expression on a mesh into a space on a facet submesh of its exterior boundary.
+
+    Each submesh cell takes the expression from the cell of its parent facet. The submesh must
+    hold every exterior facet of the mesh, as from :py:func:`dolfinx.mesh.exterior_facet_indices`.
+    """
 
     def __init__(
         self,
-        expr: dolfinx.fem.Expression,
+        expr: ufl.core.expr.Expr,
         V_sub: dolfinx.fem.FunctionSpace,
         entity_map: dolfinx.mesh.EntityMap,
     ):
-        self.V_sub = V_sub
-        self.entity_map = entity_map
-
-        assert V_sub.mesh.topology == entity_map.sub_topology
+        assert _cpp_topology(V_sub.mesh.topology) == _cpp_topology(entity_map.sub_topology)
         parent_facets = submesh_to_parent(entity_map)
         exterior_facet_indices = dolfinx.mesh.exterior_facet_indices(
             entity_map.topology
@@ -31,14 +41,15 @@ class InterpolateDG:
         assert len(parent_facets) == len(exterior_facet_indices)
         domains = ufl.domain.extract_domains(expr)
         assert len(domains) == 1, "Expression must be defined on a single domain"
-        domain = domains[0].ufl_cargo()
+        domain = domains[0].ufl_cargo()  # type: ignore[attr-defined]
 
-        assert domain.topology == entity_map.topology._cpp_object
+        assert _cpp_topology(domain.topology) == _cpp_topology(entity_map.topology)
 
+        # One (cell, local facet) pair per submesh cell, in the order of the submesh cells
         interpolation_entities = dolfinx.fem.compute_integration_domains(
             dolfinx.fem.IntegralType.exterior_facet,
-            dolfinx.mesh.Topology(domain.topology),
-            exterior_facet_indices,
+            dolfinx.mesh.Topology(_cpp_topology(domain.topology)),
+            parent_facets,
         ).reshape(-1, 2)
         self._interpolator = SurfaceSubmeshInterpolation(
             expr, V_sub, sub_facets, interpolation_entities
