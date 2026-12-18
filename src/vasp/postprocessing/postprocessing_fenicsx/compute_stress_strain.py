@@ -12,7 +12,7 @@ and over the steps the time averages ``MaxPrincipalStress_avg`` and ``MaxPrincip
 rule). Each field is one value per cell (DG0): the value at the cell's midpoint. With the P2 displacement, ``F``
 is linear on a cell and the stress and strain are not, so the midpoint value approximates the cell average.
 
-The output is cell data on the solid cells of the run's mesh, with their cell tags as ``domains``.
+The output is cell data on the solid cells of the run's mesh, with their cell tags as ``domains``. 3D runs only.
 """
 from __future__ import annotations
 
@@ -52,6 +52,11 @@ class StressStrain:
         self._run = run
         mesh = run.mesh
         tdim = mesh.topology.dim
+        # The same on every rank, so all raise together. A 2D run is read back with 3D points (VTKHDF stores
+        # three coordinates), so the cells tell it apart, not the geometry alone.
+        if tdim != 3 or mesh.geometry.dim != 3:
+            raise ValueError(f"Stress and strain are computed for 3D runs only; this run's mesh has {tdim}D cells "
+                             f"in {mesh.geometry.dim}D")
         num_owned = mesh.topology.index_map(tdim).size_local
         tag_of_cell = np.full(num_owned + mesh.topology.index_map(tdim).num_ghosts, -1, dtype=np.int64)
         tag_of_cell[run.cell_tags.indices] = run.cell_tags.values

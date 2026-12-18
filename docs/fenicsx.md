@@ -165,7 +165,8 @@ the plain mean over the steps instead.
 Each field is one value per cell (DG0): its value at the cell's midpoint, and the principal values are the
 eigenvalues of those. $\nabla \mathbf{d}$ of the P2 displacement is linear in each (straight) cell, but the strain
 and stress are not, so the midpoint value approximates the average over the cell. The legacy
-`vasp-compute-stress` projected the fields into DG1. The tool can run in parallel with MPI.
+`vasp-compute-stress` projected the fields into DG1. The tool can run in parallel with MPI. It is for 3D runs
+only (tetrahedra), as are the material models, and refuses a 2D run.
 
 Output, in `--output` (default `<run>/postprocessing/`):
 

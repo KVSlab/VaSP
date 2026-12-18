@@ -179,6 +179,32 @@ def test_turtlefsi_names(shared_tmp_path):
                                    rtol=1e-10, atol=1e-10 * np.abs(sigma).max())
 
 
+def test_2d_run(shared_tmp_path):
+    """A 2D run, whose points VTKHDF stores in 3D, is refused on every rank."""
+    comm = MPI.COMM_WORLD
+    mesh = reconstruct_mesh(dolfinx.mesh.create_unit_square(comm, 3, 3), 2)
+    num_cells = mesh.topology.index_map(2).size_local
+    cells = np.arange(num_cells, dtype=np.int32)
+    tags = np.where(dolfinx.mesh.compute_midpoints(mesh, 2, cells)[:, 0] < 0.5, 1, 2).astype(np.int32)
+    path = shared_tmp_path / "fsi.vtkhdf"
+    io4dolfinx.write_mesh(path, mesh, time=0.1, backend="vtkhdf")
+    io4dolfinx.write_meshtags(path, mesh, dolfinx.mesh.meshtags(mesh, 2, cells, tags), meshtag_name="domains",
+                              backend="vtkhdf")
+    d = dolfinx.fem.Function(scifem.mesh.create_geometry_function_space(mesh, 2), name="displacement")
+    d.interpolate(lambda x: 0.01 * x[:2])
+    io4dolfinx.write_point_data(path, d, time=0.1, mode=io4dolfinx.FileMode.append, backend_args=None,
+                                backend="vtkhdf")
+    parameters = shared_tmp_path / "parameters.json"
+    if comm.rank == 0:
+        parameters.write_text(json.dumps({
+            "rho_f": 1000.0, "mu_f": 0.0035, "cell_tags": {"fluid": 1, "solid": 2}, "facet_tags": {},
+            "solid_materials": [{"cell_tag": 2, "model": "StVenantKirchhoff", "rho_s": 1000.0, "mu_s": MU,
+                                 "lambda_s": LAMBDA}]}))
+    comm.barrier()
+    with pytest.raises(ValueError, match="3D runs only; this run's mesh has 2D cells"):
+        compute_stress_strain([path], parameters, shared_tmp_path / "out", verbose=False)
+
+
 def _by_cell(path: Path, names: list[str]) -> dict[str, np.ndarray]:
     """The fields of each step in an order independent of the partition: by the cell midpoints."""
     with VTKHDFFile(path) as f:
