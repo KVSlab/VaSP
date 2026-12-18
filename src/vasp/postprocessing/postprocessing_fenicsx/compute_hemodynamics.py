@@ -309,8 +309,9 @@ def compute_hemodynamics(
 ) -> dict[str, float]:
     """Write the WSS of each selected step and the hemodynamic indices over them, on the fluid-solid interface
     (facet tag ``fsi``, a tag or a list). The WSS is that of the deformed wall, from the velocity and the
-    displacement. ``wss.vtkhdf`` also holds the displacement of the wall, to warp it by in ParaView. Returns
-    timings [s]."""
+    displacement. ``wss.vtkhdf`` also holds the displacement of the wall, to warp it by in ParaView; with
+    ``save_wss=False`` it is not written, and one from an earlier run is removed. The indices are written at the
+    time of the last selected step. Returns timings [s]."""
     timings = {"setup": -time.perf_counter()}
     prm = read_parameters(paths.parameters)
     run = FSIOutput(paths.inputs, comm)
@@ -336,6 +337,10 @@ def compute_hemodynamics(
     wss_path = paths.output / "wss.vtkhdf"
     if save_wss:
         io4dolfinx.write_mesh(wss_path, wall, time=steps[0].time, backend="vtkhdf")
+    elif comm.rank == 0 and wss_path.exists():
+        # A stale file would look like the output of this run
+        wss_path.unlink()
+        print(f"Removed {wss_path} of an earlier run", flush=True)
     timings["setup"] += time.perf_counter()
 
     timings.update(read=0.0, wss=0.0, write=0.0)
@@ -376,7 +381,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                                                  "ECAP, TWSSG) on the fluid-solid interface.")
     add_run_arguments(parser)
     add_time_arguments(parser)
-    parser.add_argument("--no-wss", action="store_true", help="don't write the WSS of each step")
+    parser.add_argument("--no-wss", action="store_true",
+                        help="don't write wss.vtkhdf (the WSS and wall displacement of each step), and remove one "
+                             "from an earlier run")
     args = parser.parse_args(argv)
     comm = MPI.COMM_WORLD
     timings = compute_hemodynamics(resolve_run_paths(args), args.start_time, args.end_time, args.stride,

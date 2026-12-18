@@ -133,9 +133,11 @@ the same cases on the legacy tool, which fails them.
 
 Output, in `<run>/postprocessing/`, as cell data on the wall triangles:
 
-- `wss.vtkhdf`: `WSS` at every selected step (left out with `--no-wss`), and the run's `displacement` of the wall
-  as point data, to show the deformed wall with ParaView's Warp By Vector
-- `hemodynamic_indices.vtkhdf`: `TAWSS`, `OSI`, `RRT`, `ECAP` and `TWSSG`, at the time of the last step
+- `wss.vtkhdf`: `WSS` at every selected step, and the run's `displacement` of the wall as point data, to show the
+  deformed wall with ParaView's Warp By Vector. With `--no-wss` this file is not written at all, and one left by
+  an earlier run is removed, so that it can't be mistaken for the output of this one.
+- `hemodynamic_indices.vtkhdf`: `TAWSS`, `OSI`, `RRT`, `ECAP` and `TWSSG`. The file holds a single time step,
+  stamped with the time of the last selected step (not the middle or the start of the averaging window).
 
 On the 100k aneurysm mesh (4455 wall triangles, 101 steps), the tool takes about 3.5 s on 1–8 ranks,
 start-up included. The legacy chain on the same window took 14 s for refine, separate and create-hdf5, then
