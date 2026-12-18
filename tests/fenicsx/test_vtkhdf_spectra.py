@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Tests of the vaspx spectral tools, on a run of sine waves written by io4dolfinx on the cylinder mesh. The tools
 themselves only use h5py; dolfinx writes the data."""
+import logging
 import shutil
 import subprocess
 import sys
@@ -123,12 +124,56 @@ def test_interface_and_point_list(sine_run, output):
             vs.candidate_points(path, "interface", "domain", None, [1], [2]), "RandomPoint", 5, 0))
     assert all(np.any(np.all(interface == c, axis=1)) for c in coords)
 
-    data = vs.spectral_data([path], output / "points.npz", "v", "x", sampling_region="domain", fluid_tags=[1],
-                            solid_tags=[2], sampling_method="PointList", points=[0, 0, 0, 1e-4, 0, 0])
+    data = vs.spectral_data([path], output / "points.npz", "v", "x", fluid_tags=[1], solid_tags=[2],
+                            sampling_method="PointList", points=[0, 0, 0, 1e-4, 0, 0])
     assert data.df.shape == (2, NUM_STEPS)
     x0 = points[np.argmin(np.linalg.norm(points, axis=1))]
     np.testing.assert_allclose(data.df.iloc[0], [sine("velocity", x0[None], (k + 1) * DT)[0, 0]
                                                  for k in range(NUM_STEPS)], rtol=1e-12, atol=1e-15)
+
+
+def test_samples_do_not_depend_on_the_partition(sine_run, output, permute_points):
+    """A seed draws the same points of a mesh written on another number of ranks, with its points in another
+    order."""
+    source = sine_run / "fsi.vtkhdf"
+    output.mkdir(parents=True)
+    permuted = output / "permuted.vtkhdf"
+    perm = permute_points(source, permuted)
+    # The domains share the mesh's points: renumber their connectivity too, from the source's (the same if
+    # permute_points already does)
+    with h5py.File(source, "r") as f:
+        connectivity = f["VTKHDF/mesh_domains/Connectivity"][:]
+    with h5py.File(permuted, "r+") as f:
+        f["VTKHDF/mesh_domains/Connectivity"][:] = np.argsort(perm)[connectivity]
+    with VTKHDFFile(source) as f, VTKHDFFile(permuted) as g:
+        assert not np.array_equal(f.points(), g.points())
+    for points_set in ("fluid", "solid", "interface"):
+        chosen = [vs.choose_samples(vs.candidate_points(path, points_set, "domain", None, [1], [2]), "RandomPoint",
+                                    30, 0) for path in (source, permuted)]
+        np.testing.assert_array_equal(*chosen)
+
+
+def test_point_list_ignores_the_region(sine_run, output, caplog):
+    """PointList snaps each point to the nearest node of the domain, whatever the sampling region, with no
+    --fsi-region, and warns about a point far outside it."""
+    caplog.set_level(logging.INFO)
+    vs.main_spectrum(["--folder", str(sine_run), "--output", str(output), "-q", "p", "--sampling-method",
+                      "PointList", "--points", "0", "0", "0"])
+    assert len(list((output / "spectrograms").glob("p_mag_points_1_psd_*.csv"))) == 1
+    assert any("sampled at" in r.message for r in caplog.records)
+    assert not any("outside the domain" in r.message for r in caplog.records)
+    path = sine_run / "fsi.vtkhdf"
+    with VTKHDFFile(path) as f:
+        points = f.points()
+    fluid = points[vs.cell_tag_nodes(path, [1])]
+    far = [1.0, 0.0, 0.0]
+    caplog.clear()
+    data = vs.spectral_data([path], output / "far.npz", "p", sampling_region="sphere", fsi_region=[0, 0, 0, 1e-9],
+                            sampling_method="PointList", points=far)
+    assert data.df.shape == (1, NUM_STEPS)
+    assert any("outside the domain" in r.message for r in caplog.records if r.levelname == "WARNING")
+    nearest = fluid[np.argmin(np.linalg.norm(fluid - far, axis=1))]
+    np.testing.assert_array_equal(np.load(output / "far.npz")["coords"], [nearest])
 
 
 def test_restarted_run_reads_as_one(sine_run, output, permute_points):
@@ -173,11 +218,17 @@ def test_wss_spectrum(sine_run, output):
 
     hemo = sine_run.parent / "hemo"
     compute_hemo(["--folder", str(sine_run), "--output", str(hemo)])
-    vs.main_spectrum(["--folder", str(sine_run), "--output", str(output), "-q", "wss", "--wss-input",
-                      str(hemo / "wss.vtkhdf"), "--fsi-region", "0", "0", "0", "0.001", "--n-samples", "20"])
+    options = ["--folder", str(sine_run), "--output", str(output), "-q", "wss", "--wss-input",
+               str(hemo / "wss.vtkhdf"), "--fsi-region", "0", "0", "0", "0.001", "--n-samples", "20"]
+    vs.main_spectrum(options)
     samples = np.load(output / "spectral_samples_wall.npz")["coords"]
     with VTKHDFFile(hemo / "wss.vtkhdf") as f:
         midpoints = vs.cell_midpoints(f)
     assert all(np.any(np.all(midpoints == c, axis=1)) for c in samples)
-    csv = output / "spectrograms" / f"wss_all_n_samples_20_psd_no_filter_{sine_run.name}.csv"
+    # The magnitude by default, as in the legacy tool; the magnitude of a sine oscillates at twice its frequency
+    csv = output / "spectrograms" / f"wss_mag_n_samples_20_psd_no_filter_{sine_run.name}.csv"
+    assert abs(_peak(csv) - 2 * FREQUENCY["velocity"]) <= 1 / (NUM_STEPS * DT)
+    # A component when asked for
+    vs.main_spectrum(options + ["--component", "x"])
+    csv = output / "spectrograms" / f"wss_x_n_samples_20_psd_no_filter_{sine_run.name}.csv"
     assert abs(_peak(csv) - FREQUENCY["velocity"]) <= 1 / (NUM_STEPS * DT)

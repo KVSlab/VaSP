@@ -61,11 +61,13 @@ def cell_midpoints(f: VTKHDFFile) -> npt.NDArray[np.float64]:
     return f.points()[connectivity[offsets[:-1, None] - offsets[0] + np.arange(3)]].mean(axis=1)
 
 
-def in_region(coords: npt.NDArray[np.floating], sampling_region: str,
+def in_region(coords: npt.NDArray[np.floating], sampling_region: str | None,
               fsi_region: Sequence[float] | None) -> npt.NDArray[np.bool_]:
-    """Which of ``coords`` are in the sampling region (all for ``domain``)."""
+    """Which of ``coords`` are in the sampling region (all for ``domain`` and None)."""
     mask = np.zeros(len(coords), dtype=bool)
-    if sampling_region == "sphere":
+    if sampling_region is None:
+        mask[:] = True
+    elif sampling_region == "sphere":
         if fsi_region is None or len(fsi_region) != 4:
             raise ValueError("--sampling-region sphere needs --fsi-region x y z r")
         mask[spec.find_points_in_sphere(np.array(fsi_region[:3]), fsi_region[3], coords)] = True
@@ -90,10 +92,12 @@ def sample_set(quantity: str, interface_only: bool) -> str:
     return "solid" if quantity == "d" else "fluid"
 
 
-def candidate_points(path: str | Path, points_set: str, sampling_region: str, fsi_region: Sequence[float] | None,
+def candidate_points(path: str | Path, points_set: str, sampling_region: str | None,
+                     fsi_region: Sequence[float] | None,
                      fluid_tags: Sequence[int], solid_tags: Sequence[int], tags_block: str = "mesh_domains",
                      tags_name: str = "domains") -> npt.NDArray[np.float64]:
-    """Coordinates of the points of ``points_set`` in the sampling region, in the file ``path``. For the wall, the
+    """Coordinates of the points of ``points_set`` in the sampling region (everywhere for None), in the file
+    ``path``. For the wall, the
     midpoints of the triangles of a ``wss.vtkhdf``; otherwise the nodes of the cells tagged ``fluid_tags`` and/or
     ``solid_tags``, from the cell tags ``tags_name`` of block ``tags_block``."""
     if points_set == "wall":
@@ -112,19 +116,33 @@ def candidate_points(path: str | Path, points_set: str, sampling_region: str, fs
 
 def choose_samples(candidates: npt.NDArray[np.float64], sampling_method: str, n_samples: int, seed: int,
                    points: Sequence[float] | None = None) -> npt.NDArray[np.float64]:
-    """``n_samples`` of the ``candidates`` drawn without replacement (RandomPoint), or the candidate nearest each
-    of ``points`` (PointList, x y z of each point)."""
+    """``n_samples`` of the ``candidates`` drawn without replacement (RandomPoint; the same for any order of the
+    candidates), or the candidate nearest each of ``points`` (PointList, x y z of each point). Each point is
+    logged with the candidate it snaps to, with a warning if that is far compared with the spacing of the
+    candidates there (the point may be outside the domain)."""
     if len(candidates) == 0:
         raise ValueError("No points in the sampling region")
     if sampling_method == "RandomPoint":
         if n_samples > len(candidates):
             logging.warning(f"Only {len(candidates)} points in the region, fewer than --n-samples {n_samples}")
+        # Draw from the candidates sorted by coordinates, not in the order of the file, which depends on the
+        # partition of the run that wrote it, so that a seed picks the same points of a mesh on any number of ranks
+        candidates = candidates[np.lexsort(candidates.T[::-1])]
         chosen = np.random.default_rng(seed).choice(len(candidates), min(n_samples, len(candidates)), replace=False)
         return candidates[np.sort(chosen)]
     if sampling_method == "PointList":
         if not points or len(points) % 3:
             raise ValueError("PointList sampling needs --points with x y z of each point")
-        _, nearest = cKDTree(candidates).query(np.reshape(points, (-1, 3)))
+        xyz = np.reshape(points, (-1, 3))
+        tree = cKDTree(candidates)
+        distance, nearest = tree.query(xyz)
+        # The local mesh size: the distance from each chosen candidate to its nearest other candidate
+        spacing = tree.query(candidates[nearest], k=2)[0][:, 1] if len(candidates) > 1 else np.full(len(xyz), np.inf)
+        for point, chosen, d, h in zip(xyz, candidates[nearest], distance, spacing):
+            logging.info(f"--- Point {point} sampled at {chosen}, {d:.3g} away")
+            if d > 2 * h:
+                logging.warning(f"--- Point {point} is {d:.3g} from the nearest sampled point {chosen}, more than "
+                                f"twice the spacing of the points there ({h:.3g}): is it outside the domain?")
         return candidates[nearest]
     raise ValueError(f"Unknown sampling method '{sampling_method}': use RandomPoint or PointList")
 
@@ -176,7 +194,8 @@ def sampling_window(steps: Sequence[Step]) -> tuple[float, float]:
 
 
 def component_frame(values: npt.NDArray[np.float64], component: str) -> pd.DataFrame:
-    """Rows of the samples for ``component``: x, y, z, mag, or all (the x, then the y, then the z rows)."""
+    """Rows of the samples for ``component``: x, y, z, mag, or all (the x, then the y, then the z rows). A scalar
+    has mag only, also with all."""
     if values.shape[2] == 1:
         if component not in {"all", "mag"}:
             raise ValueError(f"A scalar has no component '{component}': use 'mag' or 'all'")
@@ -192,7 +211,7 @@ def component_frame(values: npt.NDArray[np.float64], component: str) -> pd.DataF
 
 def spectral_data(inputs: Sequence[str | Path], samples_path: Path, quantity: str, component: str = "all",
                   start: float | None = None, end: float | None = None, stride: int = 1,
-                  sampling_region: str = "sphere", fsi_region: Sequence[float] | None = None,
+                  sampling_region: str | None = "sphere", fsi_region: Sequence[float] | None = None,
                   fluid_tags: Sequence[int] = (1,), solid_tags: Sequence[int] = (2,), interface_only: bool = False,
                   sampling_method: str = "RandomPoint", n_samples: int = 1000, seed: int = 0,
                   points: Sequence[float] | None = None, field: str | None = None, tags_block: str = "mesh_domains",
@@ -205,6 +224,9 @@ def spectral_data(inputs: Sequence[str | Path], samples_path: Path, quantity: st
     if quantity not in FIELDS:
         raise ValueError(f"Unknown quantity '{quantity}': use {', '.join(FIELDS)}")
     points_set = sample_set(quantity, interface_only)
+    if sampling_method == "PointList":
+        # The points nearest the given ones in the whole domain: the sampling region and random draw do not apply
+        sampling_region, fsi_region, n_samples, seed = None, None, 0, 0
     options = dict(points=points_set, sampling_region=sampling_region,
                    fsi_region=None if fsi_region is None else [float(x) for x in fsi_region],
                    fluid_tags=[int(t) for t in fluid_tags], solid_tags=[int(t) for t in solid_tags],
@@ -226,9 +248,10 @@ def spectral_data(inputs: Sequence[str | Path], samples_path: Path, quantity: st
     finally:
         for f in files:
             f.close()
+    if values.shape[2] == 1 or (quantity == "wss" and component == "all"):
+        # The WSS is sampled as its magnitude, as in the legacy tool, unless a component is asked for
+        component = "mag" if component == "all" else component
     df = component_frame(values, component)
-    if values.shape[2] == 1:
-        component = "mag"
     name = f"{quantity}_{component}_n_samples_{len(coords)}" if sampling_method == "RandomPoint" \
         else f"{quantity}_{component}_points_{len(coords)}"
     return SpectralData(df, name, start_t, end_t)
@@ -244,9 +267,11 @@ def parse_arguments(argv: Sequence[str] | None, description: str) -> argparse.Na
     parser.add_argument("--wss-input", type=Path, nargs="+",
                         help=f"WSS files in time order (default <output>/{WSS_NAME})")
     parser.add_argument("--component", default="all",
-                        help="x, y, z, mag (magnitude) or all (x, y and z together); a scalar has mag only")
+                        help="x, y, z, mag (magnitude) or all (x, y and z together); p has mag only, and wss is "
+                             "sampled as its magnitude with all, as in the legacy tool")
     parser.add_argument("--sampling-region", default="sphere", choices=["sphere", "domain", "box"],
-                        help="sample in a sphere, in the cells of the sampling domain ids, or in a box")
+                        help="sample in a sphere, in the cells of the sampling domain ids, or in a box (RandomPoint "
+                             "only)")
     parser.add_argument("--fsi-region", type=float, nargs="+",
                         help="sphere: x y z r; box: x_min x_max y_min y_max z_min z_max")
     parser.add_argument("--fluid-sampling-domain-id", type=int, nargs="+",
@@ -256,7 +281,8 @@ def parse_arguments(argv: Sequence[str] | None, description: str) -> argparse.Na
     parser.add_argument("--interface-only", action="store_true",
                         help="sample the fluid-solid interface only")
     parser.add_argument("--sampling-method", default="RandomPoint", choices=["RandomPoint", "PointList"],
-                        help="random points of the region, or the points nearest --points")
+                        help="random points of the region, or the points of the domain (fluid, solid, interface "
+                             "or wall) nearest --points, whatever the region")
     parser.add_argument("--n-samples", type=int, default=1000, help="number of random points")
     parser.add_argument("--seed", type=int, default=0, help="seed of the random points")
     parser.add_argument("--points", type=float, nargs="+", help="x y z of each point, for PointList")
