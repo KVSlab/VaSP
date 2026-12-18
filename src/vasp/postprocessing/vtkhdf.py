@@ -112,7 +112,7 @@ class VTKHDFFile:
             return np.unique(np.concatenate(steps)) if steps else np.empty(0, dtype=np.int64)
         result = np.arange(len(self.times), dtype=np.int64)
         for name in names:
-            result = np.intersect1d(result, written(name))
+            result = np.intersect1d(result, written(name)).astype(np.int64)
         return result
 
     def _check_written(self, kind: str, name: str, step: int) -> None:
