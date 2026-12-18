@@ -327,7 +327,7 @@ def compute_hemodynamics(
     steps = run.select_steps(start, end, stride)
     if len(steps) < 2:
         raise ValueError(f"{len(steps)} steps selected: at least two are needed")
-    wall_tags = np.atleast_1d(prm.facet_tags["fsi"]).astype(int)
+    wall_tags = [int(tag) for tag in np.atleast_1d(prm.facet_tags["fsi"])]
     wall, entity_map, wall_nodes = wall_submesh(run.mesh, run.facet_tags, wall_tags)
 
     v = dolfinx.fem.Function(run.function_space(3), name="velocity")
