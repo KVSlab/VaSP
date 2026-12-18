@@ -78,7 +78,8 @@ def test_interpolate_dg_reproduces_polynomial():
         np.testing.assert_allclose(u_sub.x.array, u_exact.x.array, atol=1e-12)
 
 
-def test_stress():
+@pytest.mark.parametrize("degree", [0, 1])
+def test_stress(degree):
     """The wall shear stress of a linear velocity field, which depends on the facet normal.
 
     With u = A x, sigma = mu (A + A^T) is constant, so on each boundary facet with outward normal
@@ -93,7 +94,7 @@ def test_stress():
         u = dolfinx.fem.Function(
             dolfinx.fem.functionspace(domain, ("Lagrange", 2, (3,)))
         )
-        V_sub = dolfinx.fem.functionspace(submesh, ("DG", 0, (3,)))
+        V_sub = dolfinx.fem.functionspace(submesh, ("DG", degree, (3,)))
         stress = Stress(u, V_sub, mu, entity_map)
         # The deformed-wall path with no deformation (a static geometry) must give the same
         stress_static = Stress(u, V_sub, mu, entity_map, d=dolfinx.fem.Function(u.function_space))
@@ -114,12 +115,13 @@ def test_stress():
             )
 
 
+@pytest.mark.parametrize("degree", [0, 1])
 @pytest.mark.parametrize("wall", [
     "deformed",
     pytest.param("undeformed", marks=pytest.mark.xfail(
         strict=True, reason="the WSS of the undeformed wall (#247/#248, v1.1) ignores the deformation")),
 ])
-def test_stress_on_deformed_wall(wall):
+def test_stress_on_deformed_wall(wall, degree):
     """With an affine displacement d = B X, F = I + B is constant, and with u = A X so are the velocity gradient
     A F^-1 of the deformed configuration and the deformed normal F^-T N / |F^-T N| (Nanson) on each face of the
     unit cube. The WSS of the deformed wall is then known in closed form. The WSS of the undeformed wall, which
@@ -137,22 +139,54 @@ def test_stress_on_deformed_wall(wall):
         u, d = dolfinx.fem.Function(V), dolfinx.fem.Function(V)
         u.interpolate(lambda x: A @ x)
         d.interpolate(lambda x: B @ x)
-        V_sub = dolfinx.fem.functionspace(submesh, ("DG", 0, (3,)))
+        V_sub = dolfinx.fem.functionspace(submesh, ("DG", degree, (3,)))
         tau = Stress(u, V_sub, mu, entity_map, d=d if wall == "deformed" else None)()
 
         n = _unit_cube_outward_normal(submesh) @ F_inv  # rows F^-T N
         n /= np.linalg.norm(n, axis=1)[:, None]
         F = -n @ sigma  # sigma is symmetric
         expected = F - np.sum(F * n, axis=1)[:, None] * n
-        values = _cell_values(tau)[:, 0]
+        values = _cell_values(tau)
+        np.testing.assert_allclose(values, np.broadcast_to(expected[:, None, :], values.shape), atol=1e-12)
+
+
+def test_stress_dg1_holds_linear_wall_shear_stress():
+    """A quadratic velocity has a linear wall shear stress on each flat facet of the undeformed wall, which DG1
+    holds exactly: at each dof it is that of the exact gradient there."""
+    mu = 3.5
+
+    def grad_u(x):
+        return np.array([[0, 2 * x[1], -1], [x[2], 0, x[0]], [x[1], x[0], 0]])
+
+    for cell_type in _CELL_TYPES:
+        domain, submesh, entity_map = _unit_cube_boundary(cell_type)
+        u = dolfinx.fem.Function(dolfinx.fem.functionspace(domain, ("Lagrange", 2, (3,))))
+        u.interpolate(lambda x: (x[1] ** 2 - x[2], x[0] * x[2], x[0] * x[1]))
+        V_sub = dolfinx.fem.functionspace(submesh, ("DG", 1, (3,)))
+        tau = Stress(u, V_sub, mu, entity_map)()
+
+        values = _cell_values(tau)
+        num_cells = values.shape[0]
+        points = V_sub.tabulate_dof_coordinates()[V_sub.dofmap.list[:num_cells]]
+        normals = _unit_cube_outward_normal(submesh)
+        expected = np.zeros_like(values)
+        for c in range(num_cells):
+            n = normals[c]
+            for k, x in enumerate(points[c]):
+                G = grad_u(x)
+                F = -mu * (G + G.T) @ n
+                expected[c, k] = F - (F @ n) * n
+        assert np.abs(expected).max() > 1.0
         np.testing.assert_allclose(values, expected, atol=1e-12)
 
 
-def test_stress_space_must_be_dg0():
+def test_stress_space_must_be_discontinuous_vector():
     domain, submesh, entity_map = _unit_cube_boundary(dolfinx.mesh.CellType.tetrahedron, N=1)
     u = dolfinx.fem.Function(dolfinx.fem.functionspace(domain, ("Lagrange", 2, (3,))))
-    with pytest.raises(ValueError, match="DG0"):
-        Stress(u, dolfinx.fem.functionspace(submesh, ("DG", 1, (3,))), 1.0, entity_map)
+    with pytest.raises(ValueError, match="discontinuous"):
+        Stress(u, dolfinx.fem.functionspace(submesh, ("Lagrange", 1, (3,))), 1.0, entity_map)
+    with pytest.raises(ValueError, match="vector"):
+        Stress(u, dolfinx.fem.functionspace(submesh, ("DG", 0)), 1.0, entity_map)
 
 
 def test_wall_shear_stress_independent_of_pressure():
