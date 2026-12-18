@@ -126,9 +126,14 @@ class VTKHDFFile:
         """Index of the part of ``step`` in NumberOfPoints, NumberOfCells and NumberOfConnectivityIds."""
         return int(self._steps["PartOffsets"][step]) if "PartOffsets" in self._steps else step
 
-    def points(self, step: int = 0) -> npt.NDArray[np.float64]:
+    def num_points(self, step: int = 0) -> int:
+        return int(self._grid["NumberOfPoints"][self._part(step)])
+
+    def points(self, step: int = 0, start: int = 0, stop: int | None = None) -> npt.NDArray[np.float64]:
+        """The points at ``step``; only those from ``start`` to ``stop`` if given, to read them in chunks."""
         offset = self._steps["PointOffsets"][step]
-        return self._grid["Points"][offset:offset + self._grid["NumberOfPoints"][self._part(step)]]
+        stop = self.num_points(step) if stop is None else min(stop, self.num_points(step))
+        return self._grid["Points"][offset + start:offset + stop]
 
     def cells(self, step: int = 0) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.uint8]]:
         """Offsets, connectivity (point indices) and VTK types of the cells at ``step``."""
@@ -227,15 +232,50 @@ def select_steps(steps: Sequence[Step], start: float | None = None, end: float |
     return selected[::stride]
 
 
+class PointMatcher:
+    """Finds the index of each of the ``reference`` points among other points given in chunks, so that a file's
+    points can be matched without holding them all: the search tree is built over ``reference`` only.
+
+    A reference point matches the nearest point within ``tol``; :py:attr:`index` is -1 for those without one.
+    """
+
+    def __init__(self, reference: npt.NDArray[np.floating], tol: float):
+        self._tree = cKDTree(reference) if len(reference) else None
+        # query's distance_upper_bound excludes points at exactly that distance, and is compared squared, so it
+        # is kept above tol and away from underflow; matches farther than tol are dropped in add
+        self._tol = tol
+        self._bound = max(float(np.nextafter(tol, np.inf)), 1e-150)
+        self.index = np.full(len(reference), -1, dtype=np.int64)
+        self._distance = np.full(len(reference), np.inf)
+
+    def add(self, start: int, points: npt.NDArray[np.floating]) -> None:
+        """Points ``start``, ``start + 1``, ... of the points to match against."""
+        if self._tree is None or len(points) == 0:
+            return
+        distance, nearest = self._tree.query(points, distance_upper_bound=self._bound)
+        found = distance <= self._tol
+        distance, nearest, rows = distance[found], nearest[found], start + np.flatnonzero(found)
+        np.minimum.at(self._distance, nearest, distance)
+        closest = distance == self._distance[nearest]
+        self.index[nearest[closest]] = rows[closest]
+
+    @property
+    def num_unmatched(self) -> int:
+        return int(np.count_nonzero(self.index < 0))
+
+
 def match_points(reference: npt.NDArray[np.floating], points: npt.NDArray[np.floating],
                  rtol: float = 1e-8) -> npt.NDArray[np.int64]:
     """The index in ``points`` of each point of ``reference``. Raises if one has no match within ``rtol`` times
-    the size of ``points``' bounding box."""
+    the size of ``points``' bounding box. To match against a file's points in chunks, or on several ranks, see
+    :py:class:`PointMatcher` and
+    :py:func:`vasp.postprocessing.postprocessing_fenicsx.fsi_output.match_points_collective`."""
     if reference.shape == points.shape and np.array_equal(reference, points):
         return np.arange(len(points), dtype=np.int64)
-    distance, index = cKDTree(points).query(reference)
-    tol = rtol * np.linalg.norm(points.max(axis=0) - points.min(axis=0))
-    if len(distance) and distance.max() > tol:
-        raise ValueError(f"{np.count_nonzero(distance > tol)} points have no match within {tol:.3g}: are the files "
-                         "from the same mesh?")
-    return index.astype(np.int64)
+    tol = rtol * float(np.linalg.norm(np.ptp(points, axis=0))) if len(points) else 0.0
+    matcher = PointMatcher(reference, tol)
+    matcher.add(0, points)
+    if matcher.num_unmatched:
+        raise ValueError(f"{matcher.num_unmatched} points have no match within {tol:.3g}: are the files from the "
+                         "same mesh?")
+    return matcher.index

@@ -8,8 +8,8 @@ import pytest
 import scifem.mesh
 from mpi4py import MPI
 
-from vasp.postprocessing.postprocessing_fenicsx.fsi_output import FSIOutput
-from vasp.postprocessing.vtkhdf import Step
+from vasp.postprocessing.postprocessing_fenicsx.fsi_output import FSIOutput, match_points_collective
+from vasp.postprocessing.vtkhdf import Step, VTKHDFFile
 
 
 def test_read_as_io4dolfinx(cylinder_run):
@@ -81,3 +81,25 @@ def test_restart_with_the_mesh_at_the_restart_time(cylinder_run, shared_tmp_path
     with pytest.raises(ValueError, match="no point data 'displacement' at step 0"):
         run.read("displacement", Step(0.002, 1, 0), d)
     run.close()
+
+
+def test_match_points_collective(cylinder_run):
+    """Points are matched against a file's points read in chunks, and a point without a match on one rank makes
+    every rank raise, instead of leaving the others to hang in the next collective call."""
+    comm = MPI.COMM_WORLD
+    with VTKHDFFile(cylinder_run / "fsi.vtkhdf") as f:
+        points = f.points()
+        mine = np.random.default_rng(comm.rank).permutation(len(points))[comm.rank::comm.size]
+
+        def read(start, stop):
+            return f.points(start=start, stop=stop)
+
+        index = match_points_collective(comm, points[mine], f.num_points(), read, chunk_size=100)
+        np.testing.assert_array_equal(index, mine)
+        assert len(match_points_collective(comm, points[:0], f.num_points(), read)) == 0
+
+        moved = points[mine]
+        if comm.rank == 0:
+            moved[0] += 1e-3
+        with pytest.raises(ValueError, match="^1 points have no match"):
+            match_points_collective(comm, moved, f.num_points(), read, chunk_size=1000)

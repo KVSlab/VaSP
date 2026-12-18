@@ -43,6 +43,7 @@ def test_match_points_across_files(cylinder_run, shared_tmp_path, permute_points
     with VTKHDFFile(source) as a, VTKHDFFile(target) as b:
         index = match_points(a.points(), b.points())
         np.testing.assert_array_equal(b.read_point_data("velocity", 2)[index], a.read_point_data("velocity", 2))
+        np.testing.assert_array_equal(match_points(a.points(), b.points(), rtol=0), index)  # exact matches only
         with pytest.raises(ValueError, match="no match"):
             match_points(a.points() + 1e-3, b.points())
 
