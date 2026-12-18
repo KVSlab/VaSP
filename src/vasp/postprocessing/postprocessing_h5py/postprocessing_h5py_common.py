@@ -10,7 +10,7 @@ This file contains helper functions for creating visualizations outside of FEniC
 import os
 import logging
 from pathlib import Path
-from typing import Tuple, Union, List, Optional
+from typing import Tuple, Union, List, Optional, Sequence
 import pickle
 
 import h5py
@@ -21,8 +21,19 @@ from tqdm import tqdm
 from scipy import signal
 import matplotlib.pyplot as plt
 
-from vasp.postprocessing.postprocessing_common import get_domain_ids, output_file_lists, \
-    read_parameters_from_file
+from vasp.postprocessing.postprocessing_common import get_domain_ids, output_file_lists
+
+
+# The file create_transformed_matrix reads each quantity from
+MATRIX_XDMF_FILES = {
+    'd': 'displacement.xdmf',
+    'v': 'velocity.xdmf',
+    'p': 'pressure.xdmf',
+    'wss': 'WSS.xdmf',
+    'mps': 'MaxPrincipalStrain.xdmf',
+    'strain': 'GreenLagrangeStrain.xdmf',
+    'stress': 'TrueStress.xdmf'
+}
 
 
 def get_coords(mesh_path: Union[str, Path]) -> np.ndarray:
@@ -138,7 +149,9 @@ def get_sampling_constants(df: pd.DataFrame, start_t: float, end_t: float) -> Tu
     Calculate sampling constants from a DataFrame.
 
     Args:
-        df (DataFrame): The input DataFrame.
+        df (DataFrame): The input DataFrame, one column per sample. If its column labels are the sample times, as
+            :py:func:`read_npz_rows` gives them, the sample rate is the inverse of their spacing; otherwise the
+            samples are taken to span ``end_t - start_t``.
         start_t (float): The start time of the data.
         end_t (float): The end time of the data.
 
@@ -151,8 +164,31 @@ def get_sampling_constants(df: pd.DataFrame, start_t: float, end_t: float) -> Tu
     """
     T = end_t - start_t
     nsamples = df.shape[1]
-    fs = nsamples / T
+    if nsamples > 1 and pd.api.types.is_float_dtype(df.columns):
+        times = df.columns.to_numpy()
+        fs = (nsamples - 1) / (times[-1] - times[0])
+    else:
+        fs = nsamples / T
     return T, nsamples, fs
+
+
+def select_steps(times: Sequence[float], start_t: float, end_t: float, stride: int = 1) -> List[int]:
+    """
+    The saved steps that :py:func:`create_transformed_matrix` makes a column of.
+
+    Args:
+        times (Sequence[float]): The time of each saved step, in order.
+        start_t (float): Start of the time window.
+        end_t (float): End of the time window.
+        stride (int): Take every ``stride``-th step of the window, from its first.
+
+    Returns:
+        List[int]: The indices in ``times`` of every ``stride``-th step with ``start_t <= time <= end_t``.
+    """
+    # Saved times carry rounding errors: a step on either end of the window belongs to it
+    tol = 1e-6 * float(np.median(np.diff(times))) if len(times) > 1 else 0.0
+    in_window = [i for i, t in enumerate(times) if start_t - tol <= t <= end_t + tol]
+    return in_window[::stride]
 
 
 def read_npz_files(filepath: Union[str, Path]) -> pd.DataFrame:
@@ -173,12 +209,38 @@ def read_npz_files(filepath: Union[str, Path]) -> pd.DataFrame:
     return df
 
 
-def cache_has_ids(filepath: Union[str, Path], ids: np.ndarray) -> bool:
-    """Whether the npz file ``filepath`` exists and holds the matrix rows of exactly the nodes ``ids``."""
+def matrix_times(input_path: Union[str, Path], quantity: str, start_t: float, end_t: float,
+                 stride: int = 1) -> np.ndarray:
+    """The times of the columns of the matrix that :py:func:`create_transformed_matrix` makes with these arguments."""
+    _, time_ts, _ = output_file_lists(Path(input_path) / MATRIX_XDMF_FILES[quantity])
+    return np.asarray(time_ts)[select_steps(time_ts, start_t, end_t, stride)]
+
+
+def cache_matches(filepath: Union[str, Path], times: np.ndarray, ids: Optional[np.ndarray] = None) -> bool:
+    """
+    Whether the npz file ``filepath`` exists and holds a matrix of :py:func:`create_transformed_matrix` that can be
+    used as it is.
+
+    Args:
+        filepath (str or Path): Path to the npz file.
+        times (np.ndarray): The times its columns must have, from :py:func:`matrix_times`.
+        ids (np.ndarray, optional): The nodes its rows must belong to, sorted; not checked if None.
+
+    Returns:
+        bool: False if the file is missing, has no ``times`` (made before they were stored, with other steps),
+            has other times or rows, or ends in a column of zeros, which older releases left after the last step or
+            cached after an error.
+    """
     if not Path(filepath).exists():
         return False
     with np.load(filepath) as data:
-        return "ids" in data.files and np.array_equal(data["ids"], ids)
+        if "times" not in data.files or data["times"].shape != np.shape(times) \
+                or not np.allclose(data["times"], times, rtol=1e-12, atol=0):
+            return False
+        if ids is not None and ("ids" not in data.files or not np.array_equal(data["ids"], ids)):
+            return False
+        component = data["component"]
+        return component.shape[1] == len(times) and bool(np.any(component[:, -1] != 0))
 
 
 def read_npz_rows(filepath: Union[str, Path], node_ids: np.ndarray) -> pd.DataFrame:
@@ -190,7 +252,7 @@ def read_npz_rows(filepath: Union[str, Path], node_ids: np.ndarray) -> pd.DataFr
         node_ids (np.ndarray): Node IDs to read, which the file's ``ids`` must contain.
 
     Returns:
-        pd.DataFrame: One row per node, indexed by node ID.
+        pd.DataFrame: One row per node, indexed by node ID, with the time of each column as its label.
     """
     logging.info(f'--- Reading data from: {filepath}')
     with np.load(filepath) as data:
@@ -198,7 +260,8 @@ def read_npz_rows(filepath: Union[str, Path], node_ids: np.ndarray) -> pd.DataFr
         rows = np.searchsorted(ids, node_ids)
         if np.any(rows >= len(ids)) or np.any(ids[np.minimum(rows, len(ids) - 1)] != node_ids):
             raise ValueError(f"{filepath} lacks some of the requested nodes")
-        df = pd.DataFrame(data["component"][rows], index=pd.Index(node_ids, name="Ids"))
+        columns = pd.Index(data["times"], name="Time") if "times" in data.files else None
+        df = pd.DataFrame(data["component"][rows], index=pd.Index(node_ids, name="Ids"), columns=columns)
     return df
 
 
@@ -217,7 +280,9 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         mesh_path (str or Path): Path to the input mesh data.
         case_name (str): Name of the simulation case.
         start_t (float): Start time for extracting data.
-        end_t (float): End time for extracting data.
+        end_t (float): End time for extracting data. The matrix has a column for every ``stride``-th saved step
+            with a time in [start_t, end_t], from the first (see :py:func:`select_steps`), and each file stores the
+            times of the columns as ``times``.
         quantity (str): Quantity to extract (e.g., 'd' for displacement, 'v' for velocity).
         fluid_domain_id (int or list): ID of the fluid domain
         solid_domain_id (int or list): ID of the solid domain
@@ -225,7 +290,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         ids (np.ndarray, optional): Node IDs to make the matrix for, e.g. a sampling region; sorted and deduplicated
             first. Row i of each file's ``component`` belongs to node ``ids[i]``, stored as ``ids``. By default:
             every node of the mesh at ``mesh_path`` for d, v and p, every wall vertex for wss, and every row of the
-            data for mps. The wss matrix holds the magnitude of the WSS at each wall vertex of WSS.h5.
+            data for mps (the DG1 dofs of MaxPrincipalStrain, as vasp-compute-stress writes it). The wss matrix
+            holds the magnitude of the WSS at each wall vertex of WSS.h5.
             Not supported for stress and strain, whose rows are the DG1 nodes of a tensor (one per cell corner, in
             dof order); their files have no ``ids``.
 
@@ -237,9 +303,6 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     logging.info(f"--- Creating matrix for case {case_name}...")
     input_path = Path(input_path)
     output_folder = Path(output_folder)
-
-    # Get parameters
-    parameters = read_parameters_from_file(input_path.parent)
 
     # Create output directory if it doesn't exist
     if not output_folder.exists():
@@ -253,20 +316,12 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     if ids is not None and quantity in {"stress", "strain"}:
         raise ValueError("A matrix for some nodes only is not supported for stress and strain")
     if ids is not None:
-        ids = np.unique(ids)  # read_npz_rows and cache_has_ids rely on sorted ids
+        ids = np.unique(ids)  # read_npz_rows and cache_matches rely on sorted ids
     if ids is None and quantity in {"d", "v", "p"}:
         _, _, ids = get_domain_ids(Path(mesh_path), fluid_domain_id, solid_domain_id)
 
     # Get name of xdmf file
-    xdmf_files = {
-        'd': 'displacement.xdmf',
-        'v': 'velocity.xdmf',
-        'p': 'pressure.xdmf',
-        'wss': 'WSS.xdmf',
-        'mps': 'MaxPrincipalStrain.xdmf',
-        'strain': 'GreenLagrangeStrain.xdmf',
-        'stress': 'TrueStress.xdmf'
-    }
+    xdmf_files = MATRIX_XDMF_FILES
 
     if quantity in xdmf_files:
         xdmf_path = input_path / xdmf_files[quantity]
@@ -287,6 +342,7 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     # Define a dictionary with format strings for array names
     quantity_to_array = {
         "wss": "WSS/WSS_{}/vector",
+        "mps": "MaxPrincipalStrain/MaxPrincipalStrain_{}/vector",
         "stress": "TrueStress/TrueStress_{}/vector",
         "strain": "GreenLagrangeStrain/GreenLagrangeStrain_{}/vector",
     }
@@ -346,22 +402,10 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
 
     logging.info(f"--- Total number of timesteps: {num_ts}")
 
-    # Set start and stop timesteps
-    if parameters is not None:
-        dt = parameters["dt"]
-        start = round(start_t / dt)
-        stop = round(end_t / dt) - 2
-    else:
-        start = 0
-        stop = num_ts
-    # wss, stress and strain hold the steps vasp-compute-hemo or vasp-compute-stress processed, so their
-    # indices don't follow from dt: go through all of them, and select by time below
-    if quantity in {"wss", "stress", "strain"}:
-        start = 0
-        stop = num_ts
-
-    # The timesteps within the desired timeframe and with the correct stride: one column each
-    selected_steps = [i for i in range(start, min(stop, num_ts)) if start_t <= time_ts[i] <= end_t and i % stride == 0]
+    # The steps to make a column of, selected by their saved time: the index of a step doesn't follow from dt
+    # when not every step was saved, nor for wss, stress and strain, which hold the steps vasp-compute-hemo or
+    # vasp-compute-stress processed
+    selected_steps = select_steps(time_ts, start_t, end_t, stride)
     if not selected_steps:
         raise ValueError(f"No timesteps of {xdmf_path} between {start_t} and {end_t}")
 
@@ -447,13 +491,14 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         if output_path.exists():
             output_path.unlink()
 
-        # Store output in npz file, with the node of each row
+        # Store output in npz file, with the node of each row and the time of each column
+        times = np.asarray(time_ts)[selected_steps]
         if quantity in {"strain", "stress"}:
-            np.savez(output_path, component=formatted_data[i])
+            np.savez(output_path, component=formatted_data[i], times=times)
         elif quantity in {"v", "d"}:
-            np.savez(output_path, component=formatted_data[i], ids=ids)
+            np.savez(output_path, component=formatted_data[i], ids=ids, times=times)
         else:
-            np.savez(output_path, component=quantity_magnitude, ids=ids)
+            np.savez(output_path, component=quantity_magnitude, ids=ids, times=times)
 
     # save dof_info_dict in case of strain
     if quantity in {"stress", "strain"}:
