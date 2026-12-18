@@ -38,7 +38,8 @@ vaspx-convert-mesh my_mesh.h5 out/mesh.xdmf  # or another name
 It takes any cell type of legacy dolfin (intervals, triangles, quadrilaterals, tetrahedra, hexahedra), as named in
 the file. It needs only `h5py`, so it also runs in the legacy environment. The output is never named `my_mesh.xdmf`,
 because its data would then go to `my_mesh.h5`, the input. A mesh without `domains` and `boundaries`, such as
-the `*_fluid_only.h5` of `vasp-separate-mesh`, is refused.
+the `*_fluid_only.h5` of `vasp-separate-mesh`, is refused. It runs serially: under `mpirun` with more than one
+process it stops, since every process would write the same files.
 
 ## The run folder
 
@@ -57,12 +58,21 @@ wrote it.
 (`io4dolfinx.write_meshtags`), and at each written step the point data `displacement`, `velocity` and `pressure`
 (`io4dolfinx.write_point_data`), all at the geometry nodes. The step times and mesh degree come from this file.
 
+The mesh is the reference configuration, and `displacement` is the total displacement from it, not the increment of
+a step. The tools that need the deformed geometry, such as the wall shear stress on the deformed wall, add the
+displacement of each step to the reference mesh themselves.
+
+A step counts for a field only if the field was written at it: io4dolfinx records the steps each field was
+written at, and the tools neither use nor read a field at a step it lacks (such as the time the mesh was
+written at, when that is before the first data).
+
 Every tool takes `--folder <run>`, and also `--input`, `--parameters` and `--output` to give the paths
 explicitly. Tools that go through the steps take the window `-st/--start-time`, `-et/--end-time` (both
 included) and `--stride`. A run that was restarted, possibly on another number of ranks, may have written several files: give
 them all with `--input`, in time order. Where two files overlap in time, the later one takes over from its
-first step. Points are matched between files by their coordinates, since io4dolfinx orders them by the
-partition of the run that wrote them.
+first step with data. Times within a thousandth of the time step count as the same, in the time window and where
+files overlap, since times accumulated by `t += dt` drift from `n * dt`. Points are matched between files by their
+coordinates, since io4dolfinx orders them by the partition of the run that wrote them.
 
 ### `parameters.json`
 
@@ -133,9 +143,11 @@ the same cases on the legacy tool, which fails them.
 
 Output, in `<run>/postprocessing/`, as cell data on the wall triangles:
 
-- `wss.vtkhdf`: `WSS` at every selected step (left out with `--no-wss`), and the run's `displacement` of the wall
-  as point data, to show the deformed wall with ParaView's Warp By Vector
-- `hemodynamic_indices.vtkhdf`: `TAWSS`, `OSI`, `RRT`, `ECAP` and `TWSSG`, at the time of the last step
+- `wss.vtkhdf`: `WSS` at every selected step, and the run's `displacement` of the wall as point data, to show the
+  deformed wall with ParaView's Warp By Vector. With `--no-wss` this file is not written at all, and one left by
+  an earlier run is removed, so that it can't be mistaken for the output of this one.
+- `hemodynamic_indices.vtkhdf`: `TAWSS`, `OSI`, `RRT`, `ECAP` and `TWSSG`. The file holds a single time step,
+  stamped with the time of the last selected step (not the middle or the start of the averaging window).
 
 On the 100k aneurysm mesh (4455 wall triangles, 101 steps), the tool takes about 3.5 s on 1–8 ranks,
 start-up included. The legacy chain on the same window took 14 s for refine, separate and create-hdf5, then
@@ -165,13 +177,14 @@ the plain mean over the steps instead.
 Each field is one value per cell (DG0): its value at the cell's midpoint, and the principal values are the
 eigenvalues of those. $\nabla \mathbf{d}$ of the P2 displacement is linear in each (straight) cell, but the strain
 and stress are not, so the midpoint value approximates the average over the cell. The legacy
-`vasp-compute-stress` projected the fields into DG1. The tool can run in parallel with MPI.
+`vasp-compute-stress` projected the fields into DG1. The tool can run in parallel with MPI. It is for 3D runs
+only (tetrahedra), as are the material models, and refuses a 2D run.
 
 Output, in `--output` (default `<run>/postprocessing/`):
 
 - `stress_strain.vtkhdf`: the four fields at each step, and the cell tag of each cell as cell data `domains`
   (to pick out a material with ParaView's *Threshold*)
-- `stress_strain_avg.vtkhdf`: the two time averages, with `domains`
+- `stress_strain_avg.vtkhdf`: the two time averages, with `domains`, at the time of the last step
 
 Both are written with io4dolfinx on the solid cells of the run's mesh, with the fields as cell data. A step takes
 20 values per solid cell, 160 bytes: a run with 26,730 solid cells (of 86,699) writes 4.3 MB per step, against
@@ -188,14 +201,17 @@ $I_2 = (I_1^2 - \operatorname{tr}(\mathbf{C}^2)) / 2$:
 
 | `model` | Parameters | |
 | --- | --- | --- |
-| `StVenantKirchhoff` | `mu_s`, `lambda_s` | $\mathbf{S} = \lambda_s \operatorname{tr}(\mathbf{E}) \mathbf{I} + 2 \mu_s \mathbf{E}$ |
+| `StVenantKirchhoff` (or turtleFSI's `StVenantKirchoff`, `StVenantKirchoffEnergy`) | `mu_s`, `lambda_s` | $\mathbf{S} = \lambda_s \operatorname{tr}(\mathbf{E}) \mathbf{I} + 2 \mu_s \mathbf{E}$ |
 | `NeoHookean` | `mu_s`, `lambda_s` | $W = \frac{\mu_s}{2} (I_1 - 3 - 2 \ln J) + \frac{\lambda_s}{2} (J - 1)^2$ |
 | `MooneyRivlin` | `mu_s`, `lambda_s`, `C01`, `C10`, `C11` | $W = C_{10} (\bar I_1 - 3) + C_{01} (\bar I_2 - 3) + C_{11} (\bar I_1 - 3)(\bar I_2 - 3) + \frac{K}{2} (J - 1)^2$, with $\bar I_1 = J^{-2/3} I_1$, $\bar I_2 = J^{-4/3} I_2$, $K = \lambda_s + \frac{2}{3} \mu_s$ |
 | `Gent` | `mu_s`, `Jm` | $W = -\frac{\mu_s}{2} \left(J_m \ln\left(1 - \frac{I_1 - 3}{J_m}\right) + 2 \ln J\right)$ |
 
 For a model given by its strain energy $W$, $\mathbf{S} = \mathbf{F}^{-1} \partial W / \partial \mathbf{F}$. These
-are the hyperelastic models of turtleFSI (whose `StVenantKirchoff` is `StVenantKirchhoff` here); its viscous
-term is not part of the stress here, as in the legacy tool.
+are the hyperelastic models of turtleFSI, and its names are accepted: `StVenantKirchoff` is `StVenantKirchhoff`,
+and so is `StVenantKirchoffEnergy`, which turtleFSI computes from
+$W = \frac{\lambda_s}{2} \operatorname{tr}(\mathbf{E})^2 + \mu_s \operatorname{tr}(\mathbf{E}^2)$, whose
+$\partial W / \partial \mathbf{E}$ is the same $\mathbf{S}$. turtleFSI's viscous term is not part of the stress
+here, as in the legacy tool.
 
 ## Fluid and solid visualization
 
@@ -210,7 +226,8 @@ mpirun -n 4 vaspx-create-separate-domain-viz --folder <run> --start-time 0.951 -
 It writes `fluid.vtkhdf` and `solid.vtkhdf` in the output folder, each with the submesh of its domain (degree 2,
 as in `fsi.vtkhdf`) and the selected fields at the selected steps. The values are those of `fsi.vtkhdf` at the
 same nodes, copied, not interpolated. The solid is the cells of every solid tag of `parameters.json`; when there
-are several (one per material), the file also holds them as the cell tags `domains`.
+are several (one per material), the file also holds them as the cell tags `domains`. If no cell has the tags of
+a domain, as after a typo in `parameters.json`, the tool stops before writing anything.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -222,8 +239,8 @@ are several (one per material), the file also holds them as the cell tags `domai
 The fields are `displacement`, `velocity` and `pressure`. To see the deformed wall, apply ParaView's *Warp By
 Vector* to `displacement`; add `displacement` (the mesh motion) to `--fluid-fields` to do the same for the fluid.
 
-On a 100k-cell aneurysm (120,123 nodes, 101 steps) it took 4.6 s on one rank and 3.2 s on four, and wrote
-390 MB.
+On the 100k aneurysm mesh (86,699 cells, 120,123 nodes, 101 steps) it took 4.6 s on one rank and 3.2 s on
+four, and wrote 390 MB.
 
 ## Spectra and spectrograms
 

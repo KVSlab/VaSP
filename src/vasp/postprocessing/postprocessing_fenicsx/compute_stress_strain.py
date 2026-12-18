@@ -12,7 +12,7 @@ and over the steps the time averages ``MaxPrincipalStress_avg`` and ``MaxPrincip
 rule). Each field is one value per cell (DG0): the value at the cell's midpoint. With the P2 displacement, ``F``
 is linear on a cell and the stress and strain are not, so the midpoint value approximates the cell average.
 
-The output is cell data on the solid cells of the run's mesh, with their cell tags as ``domains``.
+The output is cell data on the solid cells of the run's mesh, with their cell tags as ``domains``. 3D runs only.
 """
 from __future__ import annotations
 
@@ -52,6 +52,11 @@ class StressStrain:
         self._run = run
         mesh = run.mesh
         tdim = mesh.topology.dim
+        # The same on every rank, so all raise together. A 2D run is read back with 3D points (VTKHDF stores
+        # three coordinates), so the cells tell it apart, not the geometry alone.
+        if tdim != 3 or mesh.geometry.dim != 3:
+            raise ValueError(f"Stress and strain are computed for 3D runs only; this run's mesh has {tdim}D cells "
+                             f"in {mesh.geometry.dim}D")
         num_owned = mesh.topology.index_map(tdim).size_local
         tag_of_cell = np.full(num_owned + mesh.topology.index_map(tdim).num_ghosts, -1, dtype=np.int64)
         tag_of_cell[run.cell_tags.indices] = run.cell_tags.values
@@ -150,15 +155,15 @@ def compute_stress_strain(inputs: Sequence[Path], parameters: Path, output: Path
         io4dolfinx.write_cell_data(path, u, time=t, mode=io4dolfinx.FileMode.append, backend_args=None,
                                    backend="vtkhdf")
 
-    def write_mesh(path: Path) -> None:
-        io4dolfinx.write_mesh(path, fields.mesh, time=steps[0].time, backend="vtkhdf")
-        write(path, cell_tags, steps[0].time)  # holds for all later steps
+    def write_mesh(path: Path, t: float) -> None:
+        io4dolfinx.write_mesh(path, fields.mesh, time=t, backend="vtkhdf")
+        write(path, cell_tags, t)  # holds for all later steps
 
     if comm.rank == 0:
         output.mkdir(parents=True, exist_ok=True)
     comm.barrier()
     path, average_path = output / OUTPUT_NAME, output / AVERAGE_NAME
-    write_mesh(path)
+    write_mesh(path, steps[0].time)
     log(f"Set up in {time.perf_counter() - t0:.2f} s; {len(steps)} steps from t = {steps[0].time:g} "
         f"to {steps[-1].time:g}")
 
@@ -172,11 +177,12 @@ def compute_stress_strain(inputs: Sequence[Path], parameters: Path, output: Path
             averages[f.name].add(f.x.array, step.time)
         log(f"Step {k + 1}/{len(steps)}, t = {step.time:g}: {time.perf_counter() - t1:.2f} s")
 
-    write_mesh(average_path)
+    # The averages are stamped with the time of the last step, as those of vaspx-compute-hemo
+    write_mesh(average_path, steps[-1].time)
     for name, average in averages.items():
         u = dolfinx.fem.Function(fields.max_principal_stress.function_space, name=f"{name}_avg")
         u.x.array[:] = average.compute()
-        write(average_path, u, steps[0].time)
+        write(average_path, u, steps[-1].time)
     run.close()
     log(f"Wrote {path} and {average_path} in {time.perf_counter() - t0:.2f} s")
     return [path, average_path]

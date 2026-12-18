@@ -143,6 +143,7 @@ def test_against_closed_form(shared_tmp_path):
             max_principal.append((mps, mpe))
 
     with VTKHDFFile(output / AVERAGE_NAME) as f:
+        np.testing.assert_allclose(f.times, selected[-1:])  # as vaspx-compute-hemo's indices
         np.testing.assert_allclose(_midpoints(f), x)
         s_avg, e_avg = np.trapezoid(np.array(max_principal), selected, axis=0) / (selected[-1] - selected[0])
         np.testing.assert_allclose(f.read_cell_data("MaxPrincipalStress_avg", 0).ravel(), s_avg, rtol=1e-10)
@@ -154,6 +155,54 @@ def test_unknown_material(shared_tmp_path):
     with pytest.raises(ValueError, match="Unknown material model"):
         compute_stress_strain([shared_tmp_path / "fsi.vtkhdf"], shared_tmp_path / "parameters.json",
                               shared_tmp_path / "out", verbose=False)
+
+
+def test_turtlefsi_names(shared_tmp_path):
+    """turtleFSI's StVenantKirchoff and StVenantKirchoffEnergy are St Venant-Kirchhoff."""
+    comm = MPI.COMM_WORLD
+    materials = [dict(model=model, **MATERIALS["StVenantKirchhoff"])
+                 for model in ("StVenantKirchoff", "StVenantKirchoffEnergy")]
+    write_run(shared_tmp_path, materials, [0.5], comm)
+    output = shared_tmp_path / "out"
+    compute_stress_strain([shared_tmp_path / "fsi.vtkhdf"], shared_tmp_path / "parameters.json", output,
+                          verbose=False)
+    if comm.rank != 0:
+        return
+    with VTKHDFFile(output / OUTPUT_NAME) as f:
+        tags = f.read_cell_data("domains", 0).ravel()
+        assert sorted(set(tags)) == [2, 3]
+        F = deformation_gradient(0.5, _midpoints(f))
+        m = MATERIALS["StVenantKirchhoff"]
+        sigma = np.array([F_c @ expected_second_piola_kirchhoff(F_c, "StVenantKirchhoff", m) @ F_c.T
+                          / np.linalg.det(F_c) for F_c in F])
+        np.testing.assert_allclose(f.read_cell_data("TrueStress", 0).reshape(-1, 3, 3), sigma,
+                                   rtol=1e-10, atol=1e-10 * np.abs(sigma).max())
+
+
+def test_2d_run(shared_tmp_path):
+    """A 2D run, whose points VTKHDF stores in 3D, is refused on every rank."""
+    comm = MPI.COMM_WORLD
+    mesh = reconstruct_mesh(dolfinx.mesh.create_unit_square(comm, 3, 3), 2)
+    num_cells = mesh.topology.index_map(2).size_local
+    cells = np.arange(num_cells, dtype=np.int32)
+    tags = np.where(dolfinx.mesh.compute_midpoints(mesh, 2, cells)[:, 0] < 0.5, 1, 2).astype(np.int32)
+    path = shared_tmp_path / "fsi.vtkhdf"
+    io4dolfinx.write_mesh(path, mesh, time=0.1, backend="vtkhdf")
+    io4dolfinx.write_meshtags(path, mesh, dolfinx.mesh.meshtags(mesh, 2, cells, tags), meshtag_name="domains",
+                              backend="vtkhdf")
+    d = dolfinx.fem.Function(scifem.mesh.create_geometry_function_space(mesh, 2), name="displacement")
+    d.interpolate(lambda x: 0.01 * x[:2])
+    io4dolfinx.write_point_data(path, d, time=0.1, mode=io4dolfinx.FileMode.append, backend_args=None,
+                                backend="vtkhdf")
+    parameters = shared_tmp_path / "parameters.json"
+    if comm.rank == 0:
+        parameters.write_text(json.dumps({
+            "rho_f": 1000.0, "mu_f": 0.0035, "cell_tags": {"fluid": 1, "solid": 2}, "facet_tags": {},
+            "solid_materials": [{"cell_tag": 2, "model": "StVenantKirchhoff", "rho_s": 1000.0, "mu_s": MU,
+                                 "lambda_s": LAMBDA}]}))
+    comm.barrier()
+    with pytest.raises(ValueError, match="3D runs only; this run's mesh has 2D cells"):
+        compute_stress_strain([path], parameters, shared_tmp_path / "out", verbose=False)
 
 
 def _by_cell(path: Path, names: list[str]) -> dict[str, np.ndarray]:

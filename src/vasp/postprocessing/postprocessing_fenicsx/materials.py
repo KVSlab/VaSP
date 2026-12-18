@@ -13,6 +13,10 @@ that model. With ``C = F^T F``, ``J = det F``, ``I1 = tr C``, ``I2 = (I1^2 - tr(
 - ``Gent`` (``mu_s``, ``Jm``): ``W = -mu_s / 2 (Jm ln(1 - (I1 - 3) / Jm) + 2 ln J)``
 
 all in 3D. For the models given by a strain energy ``W``, ``P = dW/dF`` and ``S = F^-1 P``.
+
+turtleFSI's names are accepted too: ``StVenantKirchoff`` and ``StVenantKirchoffEnergy`` are both
+``StVenantKirchhoff``. turtleFSI's ``StVenantKirchoffEnergy`` differentiates ``W = lambda_s / 2 tr(E)^2 +
+mu_s tr(E E)``, whose ``S = dW/dE`` is the ``S`` above.
 """
 from __future__ import annotations
 
@@ -55,16 +59,27 @@ _ENERGIES: dict[str, tuple[Callable | None, tuple[str, ...]]] = {
     "Gent": (_gent, ("mu_s", "Jm")),
 }
 MODELS = tuple(_ENERGIES)
+# turtleFSI's names of the models
+ALIASES = {"StVenantKirchoff": "StVenantKirchhoff", "StVenantKirchoffEnergy": "StVenantKirchhoff"}
+
+
+def _model(m: Material) -> str:
+    """The name in :py:data:`MODELS` of the model of ``m``; an empty string if it has no model name."""
+    model = m.get("model")
+    if not isinstance(model, str):
+        return ""
+    return ALIASES.get(model, model)
 
 
 def check_material(m: Material) -> None:
     """Raise ``ValueError`` if ``m`` has an unknown model or lacks one of its parameters."""
-    model = m.get("model")
+    model = _model(m)
     if model not in _ENERGIES:
-        raise ValueError(f"Unknown material model {model!r}, choose from {', '.join(MODELS)}")
+        raise ValueError(f"Unknown material model {m.get('model')!r}, choose from {', '.join(MODELS)} "
+                         f"(or turtleFSI's {', '.join(ALIASES)})")
     missing = [p for p in _ENERGIES[model][1] if p not in m]
     if missing:
-        raise ValueError(f"Material {model} lacks {', '.join(missing)}")
+        raise ValueError(f"Material {m['model']} lacks {', '.join(missing)}")
 
 
 def green_lagrange_strain(F):
@@ -74,7 +89,7 @@ def green_lagrange_strain(F):
 def second_piola_kirchhoff(F, m: Material):
     """Second Piola-Kirchhoff stress ``S`` of material ``m``."""
     check_material(m)
-    energy = _ENERGIES[m["model"]][0]
+    energy = _ENERGIES[_model(m)][0]
     if energy is None:
         E = green_lagrange_strain(F)
         return m["lambda_s"] * ufl.tr(E) * ufl.Identity(3) + 2 * m["mu_s"] * E
