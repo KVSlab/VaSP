@@ -351,7 +351,7 @@ Differences from `vasp-create-hi-pass-viz`:
   field there, with a plot. `--points` takes coordinates, since dolfinx renumbers the nodes, and adds the filtered
   field and the amplitude; it makes no plot.
 
-On the 100k-cell aneurysm (101 steps at 1 kHz), with `--amplitude`, displacement (44,740 nodes) took 3.6 s on one
+On the 100k aneurysm mesh (101 steps at 1 kHz), with `--amplitude --window 50`, displacement (44,740 nodes) took 3.6 s on one
 rank and 2.6 s on four, velocity (84,331 nodes) 5.5 s and 3.4 s, and strain (26,730 cells) 5.5 s and 3.4 s; most of
 it is writing. The legacy tool's per-node loops alone would take about 80 s, 150 s and 120 s on the same data.
 
