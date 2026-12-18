@@ -188,6 +188,8 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
         geo_array[...] = coord_array_fsi
         topo_array = vector_data_amplitude.create_dataset("Mesh/0/mesh/topology", (n_elements_fsi, 4), dtype="i")
         topo_array[...] = topo_array_fsi
+    # The single-band filter type, which decides below whether there is an amplitude to compute
+    filter_type_single = filter_type
     for idy in tqdm(range(components_data[0].shape[0]), desc="--- Filtering nodes", unit=" node"):
         if filter_type == "multiband":
             # Loop through the bands and either bandpass or bandstop filter them
@@ -196,7 +198,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                     # Apply butterworth bandpass or bandstop filter
                     components_data[component_index][idy, :] = \
                         butter_bandpass_filter(component_data[idy, :], lowcut=low_freq, highcut=high_freq,
-                                               fs=int(1 / time_between_files) - 1, btype=filter_type_band)
+                                               fs=1 / time_between_files, btype=filter_type_band)
         else:
             critical_freq = int(1 / time_between_files) / 2 - 1
 
@@ -213,7 +215,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                 # Apply butterworth bandpass or bandstop filter
                 components_data[component_index][idy, :] = \
                     butter_bandpass_filter(component_data[idy, :], lowcut=lowcut, highcut=highcut,
-                                           fs=int(1 / time_between_files) - 1, btype=filter_type_single)
+                                           fs=1 / time_between_files, btype=filter_type_single)
 
     # If amplitude is selected, calculate moving RMS amplitude for the results
     if amplitude:

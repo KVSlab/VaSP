@@ -378,6 +378,20 @@ def test_hi_pass_viz_remakes_a_stale_cache(legacy_run, monkeypatch, caplog):
     assert "already exists" in caplog.text and "making it again" not in caplog.text
 
 
+def test_hi_pass_viz_multiband_with_amplitude(legacy_run, monkeypatch):
+    """A multiband filter (two band-stops, below the 500 Hz Nyquist rate of the test run) with --amplitude writes the
+    amplitude; it stopped at a filter type that was never set."""
+    pytest.importorskip("configargparse")
+    from vasp.postprocessing.postprocessing_h5py import create_hi_pass_viz
+
+    monkeypatch.setattr(sys, "argv", ["vasp-create-hi-pass-viz", "--folder", str(legacy_run), "--start-time", "0",
+                                      "--end-time", "0.25", "-q", "v", "--bands", "40", "60", "190", "210",
+                                      "--filter-type", "multiband", "--amplitude"])
+    create_hi_pass_viz.main()
+    outputs = sorted(p.name for p in (legacy_run / "Visualization_hi_pass").glob("*amplitude*.h5"))
+    assert outputs, "no amplitude written"
+
+
 @pytest.mark.parametrize("sampling_region, fsi_region", [("sphere", [0.0, 0.0, 0.0, 0.0006]),
                                                          ("box", [-4e-4, 4e-4, -4e-4, 4e-4, -6e-4, 6e-4])])
 def test_interface_only_samples_the_interface_in_the_region(legacy_run, sampling_region, fsi_region):
