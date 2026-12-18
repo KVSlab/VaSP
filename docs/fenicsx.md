@@ -283,7 +283,8 @@ one file, so that `--bands 25 inf 140 160 --band-types pass stop --multiband` ke
 mode at 140–160 Hz.
 
 With `--amplitude` the file also holds the moving root-mean-square of the filtered field over `--window` steps
-(`<field>_amplitude`, per component), and its magnitude (vectors) or largest eigenvalue (tensors, as in
+(250 by default, 50 for `strain` and `stress`, as in the legacy tool; it must be fewer than the selected steps,
+or the moving RMS would be that of the whole series) (`<field>_amplitude`, per component), and its magnitude (vectors) or largest eigenvalue (tensors, as in
 Yamamoto et al. 2025): `<field>_amplitude_magnitude`, `MaxPrincipalStrain_amplitude` or
 `MaxPrincipalStress_amplitude`. The percentiles of that over the nodes at each step go to
 `<field>_<band>_amplitude.csv`; Bruneau et al. plot the 99th.
@@ -307,7 +308,7 @@ must be equally spaced.
 | `--band-types` | all `pass` | `pass` or `stop`, one per band |
 | `--multiband` | off | chain the bands into one filter and one file |
 | `--order` | 5 | order of each Butterworth filter |
-| `--amplitude`, `--window` | off, 250 | write the moving RMS amplitude over `window` steps |
+| `--amplitude`, `--window` | off, 250 (50 for `strain`, `stress`) | write the moving RMS amplitude over `window` steps, which must be fewer than the selected steps |
 | `--domain` | `solid` for `d`, `fluid` for `v`, `p` | `fluid`, `solid` or `all` |
 | `--points` | none | x y z of each point to write the time series at, to CSV |
 | `-st`, `--start-time`, `-et`, `--end-time`, `--stride` | every step | time window, ends included |

@@ -48,6 +48,10 @@ class Quantity:
     principal: str = ""  # name of the largest eigenvalue, for tensors
 
 
+# Default length of the moving RMS window, in steps, as in the legacy tool
+WINDOW = 250
+TENSOR_WINDOW = 50  # strain and stress
+
 QUANTITIES = {
     "d": Quantity("displacement", 3, "solid"),
     "v": Quantity("velocity", 3, "fluid"),
@@ -147,7 +151,7 @@ def _write_traces(folder: Path, stem: str, times: npt.NDArray[np.float64],
 def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str | Path, output: str | Path,
                                  quantity: str = "v", bands: Sequence[Band] = (Band(25, 1000),),
                                  multiband: bool = False, order: int = 5, amplitude: bool = False,
-                                 window: int = 250, domain: str | None = None,
+                                 window: int | None = None, domain: str | None = None,
                                  stress_strain: str | Path | None = None, points: npt.ArrayLike | None = None,
                                  start: float | None = None,
                                  end: float | None = None, stride: int = 1,
@@ -155,7 +159,8 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
                                  verbose: bool = False) -> list[Path]:
     """Write ``<output>/hi_pass/<field>_<band>.vtkhdf`` for each of ``bands``, or one file for all of them
     chained if ``multiband``, with the filtered field at the selected steps. With ``amplitude``, the file also
-    holds its moving RMS over ``window`` steps and the magnitude of that, whose percentiles over the nodes at
+    holds its moving RMS over ``window`` steps (default 250, and 50 for strain and stress, as in the legacy tool;
+    it must be shorter than the selected steps) and the magnitude of that, whose percentiles over the nodes at
     each step go to ``<field>_<band>_amplitude.csv``. ``domain`` (fluid, solid or all) is the part of the mesh of
     ``d``, ``v`` and ``p`` (default: solid for d, fluid for v and p). ``strain`` and ``stress`` are read from
     ``stress_strain`` (default ``<output>/stress_strain.vtkhdf``). ``points`` (x y z of each, flat or (n, 3)) adds
@@ -190,6 +195,14 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
     steps = run.select_steps(start, end, stride)
     times = np.array([s.time for s in steps])
     fs = sampling_frequency(times)
+    if window is None:
+        window = TENSOR_WINDOW if q.domain is None else WINDOW
+    if amplitude and window >= len(steps):
+        # Every rank selects the same steps, so every rank raises
+        run.close()
+        raise ValueError(f"The RMS window of {window} steps is not shorter than the {len(steps)} selected steps: the "
+                         "moving RMS would be close to the RMS of the whole series at every step. Give a shorter "
+                         "--window, or select more steps")
     groups = [list(bands)] if multiband else [[b] for b in bands]
     filters = [design_filter(group, fs, order) for group in groups]  # check the bands before reading
 
@@ -287,7 +300,9 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--order", type=int, default=5, help="order of the Butterworth filters")
     parser.add_argument("--amplitude", action="store_true",
                         help="also write the moving RMS amplitude, and its percentiles over the nodes to a CSV")
-    parser.add_argument("--window", type=int, default=250, help="length of the moving RMS window, in steps")
+    parser.add_argument("--window", type=int,
+                        help=f"length of the moving RMS window, in steps, shorter than the selected steps (default "
+                             f"{WINDOW}, {TENSOR_WINDOW} for strain and stress, as in the legacy tool)")
     parser.add_argument("--domain", choices=["fluid", "solid", "all"],
                         help="part of the mesh for d, v and p (default: solid for d, fluid for v and p)")
     parser.add_argument("--stress-strain", type=Path,

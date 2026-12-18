@@ -185,12 +185,11 @@ def test_restarted_run(tone_run, shared_tmp_path, permute_points):
 def test_strain_and_stress(tone_run, shared_tmp_path):
     """The strain of the stress tool (one value per cell), filtered: filtering is linear, so the sum over the cells
     of the output is the filtered sum of the input, whatever their order. The principal amplitude is that of the
-    RMS tensor. With ``points``, the series of the cell whose midpoint is nearest."""
+    RMS tensor, over 50 steps by default. With ``points``, the series of the cell whose midpoint is nearest."""
     output = shared_tmp_path / "postprocessing"
     compute_stress_strain([tone_run / "fsi.vtkhdf"], tone_run / "parameters.json", output, end=0.08, verbose=False)
     [path] = create_hi_pass_visualization([], tone_run / "parameters.json", output, quantity="strain",
-                                          bands=[Band(25, np.inf)], amplitude=True, window=20,
-                                          points=[0.0, 0.3, 0.5])
+                                          bands=[Band(25, np.inf)], amplitude=True, points=[0.0, 0.3, 0.5])
     assert path == output / "hi_pass" / "GreenLagrangeStrain_25_to_inf.vtkhdf"
     _, x_in, strain = _read(output / "stress_strain.vtkhdf", "GreenLagrangeStrain", cells=True)
     times, x, filtered = _read(path, "GreenLagrangeStrain", cells=True)
@@ -200,7 +199,7 @@ def test_strain_and_stress(tone_run, shared_tmp_path):
     np.testing.assert_allclose(filtered.sum(axis=1), filter_series(strain.sum(axis=1), sos), rtol=1e-8,
                                atol=1e-8 * np.abs(filtered.sum(axis=1)).max())
     _, _, rms = _read(path, "GreenLagrangeStrain_amplitude", cells=True)
-    np.testing.assert_allclose(rms, moving_rms(filtered, 20), rtol=1e-12)
+    np.testing.assert_allclose(rms, moving_rms(filtered, 50), rtol=1e-12)  # the default window of strain
     _, _, principal = _read(path, "MaxPrincipalStrain_amplitude", cells=True)
     np.testing.assert_allclose(principal[:, :, 0], np.linalg.eigvalsh(rms.reshape(rms.shape[:2] + (3, 3)))[..., -1],
                                rtol=1e-12, atol=1e-20)
@@ -221,7 +220,9 @@ def test_errors(tone_run, shared_tmp_path):
                                  (dict(quantity="p", end=0.001), ValueError, "filtering needs more"),
                                  (dict(quantity="p", bands=[Band(600, 700)]), ValueError, "Nyquist"),
                                  (dict(quantity="d", domain="wall"), ValueError, "Unknown domain"),
-                                 (dict(quantity="p", points=[0, 0]), ValueError, "x y z")]:
+                                 (dict(quantity="p", points=[0, 0]), ValueError, "x y z"),
+                                 (dict(quantity="p", amplitude=True, end=0.25), ValueError, "250 steps"),
+                                 (dict(quantity="p", amplitude=True, window=300), ValueError, "shorter")]:
         kwargs.setdefault("output", shared_tmp_path)
         with pytest.raises(error, match=match):
             create_hi_pass_visualization(run, prm, **kwargs)
