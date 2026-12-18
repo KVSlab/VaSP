@@ -110,7 +110,7 @@ class VTKHDFFile:
         if names is None:
             steps = [written(name) for name in self.point_data_names + self.cell_data_names]
             return np.unique(np.concatenate(steps)) if steps else np.empty(0, dtype=np.int64)
-        result = np.arange(len(self.times), dtype=np.int64)
+        result: npt.NDArray[np.int64] = np.arange(len(self.times), dtype=np.int64)
         for name in names:
             result = np.intersect1d(result, written(name)).astype(np.int64)
         return result
