@@ -58,9 +58,11 @@ jobs:
           - os: ubuntu-latest
             label: linux-64
             prefix: /usr/share/miniconda3/envs/vasp
-          - os: macos-latest
-            label: osx-64
-            prefix: /Users/runner/miniconda3/envs/vasp
+          # macOS is off for now: conda-forge's legacy dolfin and vtk fail to load on the macOS runners
+          # ("Symbol not found: __ZNKSt3__120__vector_base_common..."), on master too. Put it back once they load.
+          # - os: macos-latest
+          #   label: osx-64
+          #   prefix: /Users/runner/miniconda3/envs/vasp
 
     name: Test VaSP on ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
