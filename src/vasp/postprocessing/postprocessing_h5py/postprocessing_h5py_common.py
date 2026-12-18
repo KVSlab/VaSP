@@ -24,6 +24,18 @@ import matplotlib.pyplot as plt
 from vasp.postprocessing.postprocessing_common import get_domain_ids, output_file_lists
 
 
+# The file create_transformed_matrix reads each quantity from
+MATRIX_XDMF_FILES = {
+    'd': 'displacement.xdmf',
+    'v': 'velocity.xdmf',
+    'p': 'pressure.xdmf',
+    'wss': 'WSS.xdmf',
+    'mps': 'MaxPrincipalStrain.xdmf',
+    'strain': 'GreenLagrangeStrain.xdmf',
+    'stress': 'TrueStress.xdmf'
+}
+
+
 def get_coords(mesh_path: Union[str, Path]) -> np.ndarray:
     """
     Get coordinates from a mesh file.
@@ -197,12 +209,38 @@ def read_npz_files(filepath: Union[str, Path]) -> pd.DataFrame:
     return df
 
 
-def cache_has_ids(filepath: Union[str, Path], ids: np.ndarray) -> bool:
-    """Whether the npz file ``filepath`` exists and holds the matrix rows of exactly the nodes ``ids``."""
+def matrix_times(input_path: Union[str, Path], quantity: str, start_t: float, end_t: float,
+                 stride: int = 1) -> np.ndarray:
+    """The times of the columns of the matrix that :py:func:`create_transformed_matrix` makes with these arguments."""
+    _, time_ts, _ = output_file_lists(Path(input_path) / MATRIX_XDMF_FILES[quantity])
+    return np.asarray(time_ts)[select_steps(time_ts, start_t, end_t, stride)]
+
+
+def cache_matches(filepath: Union[str, Path], times: np.ndarray, ids: Optional[np.ndarray] = None) -> bool:
+    """
+    Whether the npz file ``filepath`` exists and holds a matrix of :py:func:`create_transformed_matrix` that can be
+    used as it is.
+
+    Args:
+        filepath (str or Path): Path to the npz file.
+        times (np.ndarray): The times its columns must have, from :py:func:`matrix_times`.
+        ids (np.ndarray, optional): The nodes its rows must belong to, sorted; not checked if None.
+
+    Returns:
+        bool: False if the file is missing, has no ``times`` (made before they were stored, with other steps),
+            has other times or rows, or ends in a column of zeros, which older releases left after the last step or
+            cached after an error.
+    """
     if not Path(filepath).exists():
         return False
     with np.load(filepath) as data:
-        return "ids" in data.files and "times" in data.files and np.array_equal(data["ids"], ids)
+        if "times" not in data.files or data["times"].shape != np.shape(times) \
+                or not np.allclose(data["times"], times, rtol=1e-12, atol=0):
+            return False
+        if ids is not None and ("ids" not in data.files or not np.array_equal(data["ids"], ids)):
+            return False
+        component = data["component"]
+        return component.shape[1] == len(times) and bool(np.any(component[:, -1] != 0))
 
 
 def read_npz_rows(filepath: Union[str, Path], node_ids: np.ndarray) -> pd.DataFrame:
@@ -277,20 +315,12 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     if ids is not None and quantity in {"stress", "strain"}:
         raise ValueError("A matrix for some nodes only is not supported for stress and strain")
     if ids is not None:
-        ids = np.unique(ids)  # read_npz_rows and cache_has_ids rely on sorted ids
+        ids = np.unique(ids)  # read_npz_rows and cache_matches rely on sorted ids
     if ids is None and quantity in {"d", "v", "p"}:
         _, _, ids = get_domain_ids(Path(mesh_path), fluid_domain_id, solid_domain_id)
 
     # Get name of xdmf file
-    xdmf_files = {
-        'd': 'displacement.xdmf',
-        'v': 'velocity.xdmf',
-        'p': 'pressure.xdmf',
-        'wss': 'WSS.xdmf',
-        'mps': 'MaxPrincipalStrain.xdmf',
-        'strain': 'GreenLagrangeStrain.xdmf',
-        'stress': 'TrueStress.xdmf'
-    }
+    xdmf_files = MATRIX_XDMF_FILES
 
     if quantity in xdmf_files:
         xdmf_path = input_path / xdmf_files[quantity]

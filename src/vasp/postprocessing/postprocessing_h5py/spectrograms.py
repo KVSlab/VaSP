@@ -22,7 +22,7 @@ from scipy.io import wavfile
 
 from vasp.postprocessing.postprocessing_h5py.chroma_filters import normalize, chroma_filterbank
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    cache_has_ids, read_npz_rows, get_wss_coords, get_coords, get_interface_ids, \
+    cache_matches, matrix_times, read_npz_rows, get_wss_coords, get_coords, get_interface_ids, \
     get_domain_ids_specified_region, get_sampling_constants
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 
@@ -314,6 +314,9 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     else:
         component_list = [component]  # if only one component selected (mag, x, y, or z)
 
+    input_path = hemodynamic_indices_folder if quantity == "wss" else visualization_path
+    times = matrix_times(input_path, quantity, start_t, end_t, stride)
+
     for id_comp, component_name in enumerate(component_list):
 
         output_file_name = f"{quantity}_{component_name}.npz"
@@ -321,19 +324,12 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
 
         logging.info("--- Preparing data")
 
-        # If the output file exists for the same nodes, don't re-make it
-        if cache_has_ids(formatted_data_path, matrix_ids):
+        # If the output file exists for the same nodes and steps, don't re-make it
+        if cache_matches(formatted_data_path, times, matrix_ids):
             logging.info(f'--- Formatted data already exists at: {formatted_data_path}\n')
         else:
-            if quantity == "wss":
-                create_transformed_matrix(hemodynamic_indices_folder, formatted_data_folder, mesh_path,
-                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride,
-                                          ids=matrix_ids)
-            else:
-                # Make the output h5 files with quantity magnitudes
-                create_transformed_matrix(visualization_path, formatted_data_folder, mesh_path,
-                                          case_name, start_t, end_t, quantity, fluid_domain_id, solid_domain_id, stride,
-                                          ids=matrix_ids)
+            create_transformed_matrix(input_path, formatted_data_folder, mesh_path, case_name, start_t, end_t, quantity,
+                                      fluid_domain_id, solid_domain_id, stride, ids=matrix_ids)
 
         logging.info("--- Reading data")
 

@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from vasp.postprocessing.postprocessing_common import get_domain_ids
+from vasp.postprocessing.postprocessing_common import get_domain_ids, output_file_lists
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
     create_xdmf_file, get_sampling_constants, get_wss_coords, read_npz_rows
 from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum
@@ -305,3 +305,40 @@ def test_pressure_with_the_default_component(legacy_run, monkeypatch):
     assert peak_frequency(csv) == pytest.approx(FREQUENCY["p"], abs=0.1)
     with pytest.raises(ValueError, match="no component"):
         _sample(legacy_run, quantity="p", component="x")
+
+
+def test_hi_pass_viz_remakes_a_stale_cache(legacy_run, monkeypatch, caplog):
+    """vasp-create-hi-pass-viz makes its matrix again if the cached one is not of the selected steps, here one of an
+    older release with a trailing column of zeros, and filters the velocity at the rate of the saved steps."""
+    pytest.importorskip("configargparse")
+    from vasp.postprocessing.postprocessing_h5py import create_hi_pass_viz
+
+    cache = legacy_run / "npz_0.0s_to_0.25s_stride_1_save_deg_1"
+    cache.mkdir()
+    stale = np.ones((len(_coords(legacy_run)), 249))
+    stale[:, -1] = 0
+    np.savez(cache / "v_mag.npz", component=stale)
+    monkeypatch.setattr(sys, "argv", ["vasp-create-hi-pass-viz", "--folder", str(legacy_run), "--start-time", "0",
+                                      "--end-time", "0.25", "-q", "v", "--bands", "25", "1000"])
+    with caplog.at_level("INFO"):
+        create_hi_pass_viz.main()
+    assert "making it again" in caplog.text
+    times = DT * np.arange(1, 251)
+    with np.load(cache / "v_mag.npz") as data:
+        np.testing.assert_allclose(data["times"], times, rtol=1e-12)
+        assert data["component"].shape == (len(_coords(legacy_run)), len(times))
+
+    # The 100 Hz velocity is in the band: away from the ends, the filter keeps it
+    with h5py.File(legacy_run / "Visualization_hi_pass" / "velocity_25_to_1000.h5") as f:
+        filtered = np.stack([f[f"VisualisationVector/{k}"][:] for k in range(len(times))], axis=-1)
+    expected = np.stack([signal("v", _coords(legacy_run), t) for t in times], axis=-1)
+    middle = slice(50, 200)
+    assert np.abs(filtered[..., middle] - expected[..., middle]).max() < 5e-2 * np.abs(expected).max()
+    _, xdmf_times, _ = output_file_lists(legacy_run / "Visualization_hi_pass" / "velocity_25_to_1000.xdmf")
+    np.testing.assert_allclose(xdmf_times, times, rtol=1e-12)
+
+    # A matching cache is used as it is
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        create_hi_pass_viz.main()
+    assert "already exists" in caplog.text and "making it again" not in caplog.text
