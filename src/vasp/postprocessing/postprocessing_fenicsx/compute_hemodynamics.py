@@ -157,10 +157,10 @@ class Stress:
         d: dolfinx.fem.Function | None = None,
     ):
         if len(V_sub.value_shape) != 1:
-            raise ValueError("The wall shear stress is evaluated in a vector space")
+            raise ValueError("The wall shear stress must be evaluated in a vector space")
         # Dofs on the closure of a facet of a submesh cell are shared with its neighbour
         if len(V_sub.dofmap.dof_layout.entity_closure_dofs(V_sub.mesh.topology.dim - 1, 0)) > 0:
-            raise ValueError("The wall shear stress is evaluated in a discontinuous space")
+            raise ValueError("The wall shear stress must be evaluated in a discontinuous space")
         N = ufl.FacetNormal(u.function_space.mesh)
         if d is None:
             grad_u, n = ufl.grad(u), N
