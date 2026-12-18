@@ -39,6 +39,9 @@ test = ["flake8", 'mypy', "pytest", "pytest-cov", "pytest-xdist"]
 
 docs = ["jupyter-book"]
 
+# The FEniCSx tools; dolfinx (0.11 or later) itself comes from conda-forge, docker or a source build
+fenicsx = ["fenicsx-compat>=0.8", "scifem"]
+
 [tool.pytest.ini_options]
 addopts = [
     "--import-mode=importlib",
