@@ -5,12 +5,20 @@
 io4dolfinx orders the points of a file by the partition of the run that wrote it, so the same mesh written on
 different numbers of ranks has its points in different orders. Points are therefore matched between files by
 their coordinates (:py:func:`match_points`), never by index.
+
+A file has one list of step times for all its arrays, but an array need not be written at every step: io4dolfinx
+writes the mesh at a time of its own (often t = 0, before any data), and a field may be written at only some of
+the steps. VTKHDF needs data at every step, so io4dolfinx points such a step at the data of another write, which
+would read as that other time's values. It records the steps at which each array was really written in
+``/io4dolfinx/<mesh>/{Point,Cell}Data/<name>/Steps``. The reader takes those steps only, and refuses to read an
+array at a step it was not written at. Arrays without that record (written by another program) count as written
+at every step, as VTKHDF defines them.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Iterable, Sequence
 
 import h5py
 import numpy as np
@@ -28,6 +36,7 @@ class VTKHDFFile:
         self.path = Path(path)
         self._file = h5py.File(self.path, "r")
         root = self._file["VTKHDF"]
+        self._block = block
         self._grid = root[block]
         # io4dolfinx writes Steps in each block of a multiblock file and links /VTKHDF/Steps to the first block's;
         # the root's is the fallback for other writers
@@ -39,6 +48,7 @@ class VTKHDFFile:
             self.close()
             raise ValueError(f"{self.path}: block '{block}' has {int(parts.max())} parts at a step; only files with "
                              "one part per step, as io4dolfinx writes them, can be read")
+        self._written: dict[tuple[str, str], npt.NDArray[np.int64]] = {}
 
     def close(self) -> None:
         self._file.close()
@@ -56,6 +66,46 @@ class VTKHDFFile:
     @property
     def cell_data_names(self) -> list[str]:
         return list(self._grid["CellData"].keys()) if "CellData" in self._grid else []
+
+    def _written_steps(self, kind: str, name: str) -> npt.NDArray[np.int64]:
+        """Indices into :py:attr:`times` of the steps at which ``kind`` ("Point" or "Cell") data ``name`` was
+        written, in increasing order."""
+        if (kind, name) not in self._written:
+            if name not in self._grid.get(f"{kind}Data", {}):
+                raise KeyError(f"{self.path} has no {kind.lower()} data '{name}'")
+            record = f"io4dolfinx/{self._block}/{kind}Data/{name}/Steps"
+            steps = np.unique(self._file[record][:]) if record in self._file else np.arange(len(self.times))
+            self._written[kind, name] = steps.astype(np.int64)
+        return self._written[kind, name]
+
+    def point_data_steps(self, name: str) -> npt.NDArray[np.int64]:
+        """The steps (indices into :py:attr:`times`) at which point data ``name`` was written."""
+        return self._written_steps("Point", name)
+
+    def cell_data_steps(self, name: str) -> npt.NDArray[np.int64]:
+        """The steps (indices into :py:attr:`times`) at which cell data ``name`` was written."""
+        return self._written_steps("Cell", name)
+
+    def data_steps(self, names: Iterable[str] | None = None) -> npt.NDArray[np.int64]:
+        """The steps (indices into :py:attr:`times`) at which every one of the point or cell data ``names`` was
+        written. Without ``names``, the steps that hold data: those at which any array was written."""
+        def written(name: str) -> npt.NDArray[np.int64]:
+            return self.point_data_steps(name) if name in self.point_data_names else self.cell_data_steps(name)
+
+        if names is None:
+            steps = [written(name) for name in self.point_data_names + self.cell_data_names]
+            return np.unique(np.concatenate(steps)) if steps else np.empty(0, dtype=np.int64)
+        result = np.arange(len(self.times), dtype=np.int64)
+        for name in names:
+            result = np.intersect1d(result, written(name))
+        return result
+
+    def _check_written(self, kind: str, name: str, step: int) -> None:
+        written = self._written_steps(kind, name)
+        step = int(np.arange(len(self.times))[step])
+        if not np.isin(step, written):
+            raise ValueError(f"{self.path} has no {kind.lower()} data '{name}' at step {step} (t = "
+                             f"{self.times[step]:.6g}); it was written at t = {self.times[written].tolist()}")
 
     def _part(self, step: int) -> int:
         """Index of the part of ``step`` in NumberOfPoints, NumberOfCells and NumberOfConnectivityIds."""
@@ -81,13 +131,18 @@ class VTKHDFFile:
 
     def read_point_data(self, name: str, step: int,
                         rows: npt.NDArray[np.integer] | None = None) -> npt.NDArray[np.float64]:
-        """Point data ``name`` at ``step``, of shape (points, components); only ``rows`` if given."""
+        """Point data ``name`` at ``step``, of shape (points, components); only ``rows`` if given. Raises if
+        ``name`` was not written at ``step``."""
+        self._check_written("Point", name, step)
         offset = self._steps["PointDataOffsets"][name][step]
         num = self._grid["NumberOfPoints"][self._part(step)]
         return _read(self._grid["PointData"][name], offset, num, rows)
 
     def read_cell_data(self, name: str, step: int,
                        rows: npt.NDArray[np.integer] | None = None) -> npt.NDArray[np.float64]:
+        """Cell data ``name`` at ``step``, of shape (cells, components); only ``rows`` if given. Raises if ``name``
+        was not written at ``step``."""
+        self._check_written("Cell", name, step)
         offset = self._steps["CellDataOffsets"][name][step]
         num = self._grid["NumberOfCells"][self._part(step)]
         return _read(self._grid["CellData"][name], offset, num, rows)
@@ -120,21 +175,28 @@ class Step:
     index: int
 
 
-def time_series(files: Sequence[VTKHDFFile]) -> list[Step]:
-    """The steps of a run written to ``files`` in time order. Where files overlap in time, the later file takes
-    over from its first step."""
-    starts = [f.times[0] for f in files]
+def time_series(files: Sequence[VTKHDFFile], names: Iterable[str] | None = None) -> list[Step]:
+    """The steps of a run written to ``files`` in time order: the steps of each file at which every one of the
+    arrays ``names`` was written, or without ``names``, the steps that hold data (see
+    :py:meth:`VTKHDFFile.data_steps`). Where files overlap in time, the later file takes over from its first such
+    step."""
+    names = None if names is None else list(names)
+    written = [f.data_steps(names) for f in files]
+    for f, steps in zip(files, written):
+        if len(steps) == 0:
+            raise ValueError(f"{f.path} has no step with {'data' if names is None else ', '.join(names)}")
+    starts = [f.times[steps[0]] for f, steps in zip(files, written)]
     if np.any(np.diff(starts) <= 0):
         raise ValueError(f"{[str(f.path) for f in files]} don't start in increasing time order: are the files "
                          "given in time order?")
-    steps: list[Step] = []
-    for k, f in enumerate(files):
-        end = files[k + 1].times[0] if k + 1 < len(files) else np.inf
-        steps.extend(Step(float(t), k, i) for i, t in enumerate(f.times)
-                     if t < end and not np.isclose(t, end, rtol=1e-12, atol=0))
-    if np.any(np.diff([s.time for s in steps]) <= 0):
+    run: list[Step] = []
+    for k, (f, steps) in enumerate(zip(files, written)):
+        end = starts[k + 1] if k + 1 < len(files) else np.inf
+        run.extend(Step(float(f.times[i]), k, int(i)) for i in steps
+                   if f.times[i] < end and not np.isclose(f.times[i], end, rtol=1e-12, atol=0))
+    if np.any(np.diff([s.time for s in run]) <= 0):
         raise ValueError(f"The steps of {[str(f.path) for f in files]} are not in increasing time order")
-    return steps
+    return run
 
 
 def select_steps(steps: Sequence[Step], start: float | None = None, end: float | None = None,

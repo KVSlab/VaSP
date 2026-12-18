@@ -4,9 +4,12 @@ import dolfinx
 import h5py
 import io4dolfinx
 import numpy as np
+import pytest
+import scifem.mesh
 from mpi4py import MPI
 
 from vasp.postprocessing.postprocessing_fenicsx.fsi_output import FSIOutput
+from vasp.postprocessing.vtkhdf import Step
 
 
 def test_read_as_io4dolfinx(cylinder_run):
@@ -46,4 +49,35 @@ def test_read_restarted_run(cylinder_run, shared_tmp_path, permute_points):
         run.read("displacement", run.steps[k], a)
         run.read("displacement", run.steps[k + 3], b)
         np.testing.assert_array_equal(a.x.array, b.x.array)
+    run.close()
+
+
+def test_restart_with_the_mesh_at_the_restart_time(cylinder_run, shared_tmp_path):
+    """A restarted run writes its mesh at the restart time and its data only after it. The earlier file's data at
+    the restart time is kept, and the later file's step without data is neither used nor read."""
+    comm = MPI.COMM_WORLD
+    source = cylinder_run / "fsi.vtkhdf"
+    later = shared_tmp_path / "restart.vtkhdf"
+    mesh = io4dolfinx.read_mesh(source, comm, backend="vtkhdf", time=0.001)
+    io4dolfinx.write_mesh(later, mesh, time=0.002, backend="vtkhdf")
+    for t in (0.003, 0.004):
+        for name, size in (("displacement", 3), ("velocity", 3), ("pressure", 1)):
+            u = dolfinx.fem.Function(scifem.mesh.create_geometry_function_space(mesh, size), name=name)
+            u.interpolate(lambda x: t * x[:size])
+            io4dolfinx.write_point_data(later, u, time=t, mode=io4dolfinx.FileMode.append, backend_args=None,
+                                        backend="vtkhdf")
+
+    run = FSIOutput([source, later])
+    assert [(s.file, s.index) for s in run.steps] == [(0, 0), (0, 1), (1, 1), (1, 2)]
+    np.testing.assert_allclose([s.time for s in run.steps], [0.001, 0.002, 0.003, 0.004])
+    d = dolfinx.fem.Function(run.function_space(3))
+    run.read("displacement", run.steps[1], d)
+    expected = io4dolfinx.read_point_data(source, "displacement", run.mesh, time=0.002, backend="vtkhdf")
+    np.testing.assert_array_equal(d.x.array, expected.x.array)
+    for step in run.steps[2:]:
+        run.read("displacement", step, d)
+        np.testing.assert_allclose(d.x.array.reshape(-1, 3), step.time * run.mesh.geometry.x, rtol=0,
+                                   atol=1e-12 * step.time)
+    with pytest.raises(ValueError, match="no point data 'displacement' at step 0"):
+        run.read("displacement", Step(0.002, 1, 0), d)
     run.close()

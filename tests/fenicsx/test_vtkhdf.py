@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 import shutil
 
+import dolfinx
 import h5py
 import io4dolfinx
 import numpy as np
@@ -72,3 +73,49 @@ def test_refuse_more_than_one_part_per_step(cylinder_run, shared_tmp_path):
     MPI.COMM_WORLD.barrier()
     with pytest.raises(ValueError, match="one part per step"):
         VTKHDFFile(target)
+
+
+def _write_sparse_fields(path, comm) -> None:
+    """A file as io4dolfinx writes it with the mesh at t = 0, before any data: the point data u at 0.1 and 0.2, w
+    only at 0.2 and the cell data c only at 0.1."""
+    mesh = dolfinx.mesh.create_unit_cube(comm, 2, 2, 2)
+    io4dolfinx.write_mesh(path, mesh, time=0.0, backend="vtkhdf")
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
+    u, w = dolfinx.fem.Function(V, name="u"), dolfinx.fem.Function(V, name="w")
+    c = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("DG", 0)), name="c")
+
+    def write(f, t, value, cell_data=False):
+        f.x.array[:] = value
+        writer = io4dolfinx.write_cell_data if cell_data else io4dolfinx.write_point_data
+        writer(path, f, time=t, mode=io4dolfinx.FileMode.append, backend_args=None, backend="vtkhdf")
+
+    write(u, 0.1, 1.0)
+    write(c, 0.1, 3.0, cell_data=True)
+    write(u, 0.2, 2.0)
+    write(w, 0.2, 7.0)
+
+
+def test_steps_without_data(shared_tmp_path):
+    """Only the steps an array was written at are read: the mesh's step at t = 0 and the steps a field skipped
+    hold no data, although io4dolfinx points them at the data of another step."""
+    comm = MPI.COMM_WORLD
+    path = shared_tmp_path / "sparse.vtkhdf"
+    _write_sparse_fields(path, comm)
+    with VTKHDFFile(path) as f:
+        np.testing.assert_allclose(f.times, [0.0, 0.1, 0.2])
+        assert f.point_data_steps("u").tolist() == [1, 2] and f.point_data_steps("w").tolist() == [2]
+        assert f.cell_data_steps("c").tolist() == [1]
+        assert f.data_steps(["u", "c"]).tolist() == [1] and f.data_steps().tolist() == [1, 2]
+        assert np.all(f.read_point_data("u", 1) == 1.0) and np.all(f.read_point_data("u", 2) == 2.0)
+        assert np.all(f.read_cell_data("c", 1) == 3.0)
+        for read, name, step in ((f.read_point_data, "u", 0), (f.read_point_data, "w", 1),
+                                 (f.read_cell_data, "c", 2), (f.read_cell_data, "c", -1)):
+            with pytest.raises(ValueError, match=f"no (point|cell) data '{name}' at step"):
+                read(name, step)
+        with pytest.raises(KeyError, match="no point data 'v'"):
+            f.point_data_steps("v")
+
+        assert [s.index for s in time_series([f])] == [1, 2]
+        assert [s.index for s in time_series([f], ["w"])] == [2]
+        with pytest.raises(ValueError, match="no step with w, c"):
+            time_series([f], ["w", "c"])

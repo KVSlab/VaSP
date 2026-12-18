@@ -20,13 +20,16 @@ from vasp.postprocessing.vtkhdf import Step, VTKHDFFile, match_points, select_st
 class FSIOutput:
     """The mesh and tags of the first of ``inputs``, and the point data of every step read onto that mesh.
 
-    Point data lives at the geometry nodes, so a field is read into the space of
+    The steps are those at which every one of the point or cell data ``names`` was written or, without ``names``,
+    those that hold data (see :py:func:`vasp.postprocessing.vtkhdf.time_series`); reading a field at a step it was
+    not written at raises. Point data lives at the geometry nodes, so a field is read into the space of
     :py:func:`scifem.mesh.create_geometry_function_space`, whose dof ``i`` is geometry node ``i``.
     """
 
-    def __init__(self, inputs: Sequence[str | Path], comm: MPI.Comm = MPI.COMM_WORLD):
+    def __init__(self, inputs: Sequence[str | Path], comm: MPI.Comm = MPI.COMM_WORLD,
+                 names: Sequence[str] | None = None):
         self.files = [VTKHDFFile(p) for p in inputs]
-        self.steps = time_series(self.files)
+        self.steps = time_series(self.files, names)
         first = self.files[0]
         self.mesh = io4dolfinx.read_mesh(first.path, comm, backend="vtkhdf", time=first.times[0])
         # Row of each local geometry node in each file
@@ -60,6 +63,6 @@ class FSIOutput:
              nodes: npt.NDArray[np.int32] | None = None) -> None:
         """Read point data ``name`` at ``step`` into ``u``, a function in :py:meth:`function_space`. For a
         submesh, ``nodes`` are the parent geometry nodes of its nodes (the last output of
-        :py:func:`dolfinx.mesh.create_submesh`)."""
+        :py:func:`dolfinx.mesh.create_submesh`). Raises if ``name`` was not written at ``step``."""
         rows = self._rows[step.file] if nodes is None else self._rows[step.file][nodes]
         u.x.array[:] = self.files[step.file].read_point_data(name, step.index, rows).ravel()
