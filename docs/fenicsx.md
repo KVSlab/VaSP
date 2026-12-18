@@ -253,9 +253,9 @@ only those rows of each step, so it needs no cache. The selected steps must be e
 | `-q`, `--quantity` | `v` | `d`, `v`, `p` or `wss` |
 | `--component` | `all` | `x`, `y`, `z`, `mag` or `all` (x, y and z together); `p` has `mag` only, also with `all`, and `wss` is its magnitude with `all`, as in the legacy tool (the default color range is for the magnitude) |
 | `-st`, `--start-time`, `-et`, `--end-time`, `--stride` | every step | time window, ends included |
-| `--sampling-region` | `sphere` | `sphere` or `box` (both need `--fsi-region`), or `domain` (the sampling domain ids) |
+| `--sampling-region` | `sphere` | `sphere` or `box` (both need `--fsi-region`), or `domain` (the sampling domain ids); `RandomPoint` only |
 | `--fsi-region` | | sphere: `x y z r`; box: `x_min x_max y_min y_max z_min z_max` |
-| `--sampling-method` | `RandomPoint` | `RandomPoint`, or `PointList`: the sampled point nearest each of `--points x y z ...` |
+| `--sampling-method` | `RandomPoint` | `RandomPoint`, or `PointList`: the node of the domain (fluid, solid or interface; the wall triangle midpoint for `wss`) nearest each of `--points x y z ...`, whatever the sampling region; each point is logged with the distance it moved, with a warning if that is more than twice the spacing of the nodes there |
 | `--n-samples`, `--seed` | 1000, 0 | number of random points (without replacement) and the seed that draws them; a seed draws the same points of a mesh whatever number of ranks wrote it |
 | `--lowcut`, `--ylim`, `--overlap-frac`, `--window`, `--num-windows-per-sec`, `--min-color`, `--max-color` | | as for the legacy tools |
 

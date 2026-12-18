@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Tests of the vaspx spectral tools, on a run of sine waves written by io4dolfinx on the cylinder mesh. The tools
 themselves only use h5py; dolfinx writes the data."""
+import logging
 import shutil
 import subprocess
 import sys
@@ -123,8 +124,8 @@ def test_interface_and_point_list(sine_run, output):
             vs.candidate_points(path, "interface", "domain", None, [1], [2]), "RandomPoint", 5, 0))
     assert all(np.any(np.all(interface == c, axis=1)) for c in coords)
 
-    data = vs.spectral_data([path], output / "points.npz", "v", "x", sampling_region="domain", fluid_tags=[1],
-                            solid_tags=[2], sampling_method="PointList", points=[0, 0, 0, 1e-4, 0, 0])
+    data = vs.spectral_data([path], output / "points.npz", "v", "x", fluid_tags=[1], solid_tags=[2],
+                            sampling_method="PointList", points=[0, 0, 0, 1e-4, 0, 0])
     assert data.df.shape == (2, NUM_STEPS)
     x0 = points[np.argmin(np.linalg.norm(points, axis=1))]
     np.testing.assert_allclose(data.df.iloc[0], [sine("velocity", x0[None], (k + 1) * DT)[0, 0]
@@ -150,6 +151,29 @@ def test_samples_do_not_depend_on_the_partition(sine_run, output, permute_points
         chosen = [vs.choose_samples(vs.candidate_points(path, points_set, "domain", None, [1], [2]), "RandomPoint",
                                     30, 0) for path in (source, permuted)]
         np.testing.assert_array_equal(*chosen)
+
+
+def test_point_list_ignores_the_region(sine_run, output, caplog):
+    """PointList snaps each point to the nearest node of the domain, whatever the sampling region, with no
+    --fsi-region, and warns about a point far outside it."""
+    caplog.set_level(logging.INFO)
+    vs.main_spectrum(["--folder", str(sine_run), "--output", str(output), "-q", "p", "--sampling-method",
+                      "PointList", "--points", "0", "0", "0"])
+    assert len(list((output / "spectrograms").glob("p_mag_points_1_psd_*.csv"))) == 1
+    assert any("sampled at" in r.message for r in caplog.records)
+    assert not any("outside the domain" in r.message for r in caplog.records)
+    path = sine_run / "fsi.vtkhdf"
+    with VTKHDFFile(path) as f:
+        points = f.points()
+    fluid = points[vs.cell_tag_nodes(path, [1])]
+    far = [1.0, 0.0, 0.0]
+    caplog.clear()
+    data = vs.spectral_data([path], output / "far.npz", "p", sampling_region="sphere", fsi_region=[0, 0, 0, 1e-9],
+                            sampling_method="PointList", points=far)
+    assert data.df.shape == (1, NUM_STEPS)
+    assert any("outside the domain" in r.message for r in caplog.records if r.levelname == "WARNING")
+    nearest = fluid[np.argmin(np.linalg.norm(fluid - far, axis=1))]
+    np.testing.assert_array_equal(np.load(output / "far.npz")["coords"], [nearest])
 
 
 def test_restarted_run_reads_as_one(sine_run, output, permute_points):
