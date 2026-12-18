@@ -5,18 +5,21 @@ FEniCSx placeholder FSI solver for tests: the tiny cylinder problem of ``cylinde
 
 This is not a replacement for turtleFSI. It runs only the cylinder case that the post-processing tests use, so
 that FEniCSx tests can make their own simulation output. The formulation is turtleFSI's monolithic ALE
-formulation with Laplace mesh motion and a St. Venant-Kirchhoff solid, with every parameter, boundary condition
-and the Newton stopping rule as in ``cylinder.py`` and turtleFSI. It is adapted from ``fsi2_harmonic.py`` and
-``fsi2_biharmonic_simple.py`` in fenicsx_fsi_solver (https://github.com/ottarph/fenicsx_fsi_solver, MIT), by the
-same author. The one difference from turtleFSI is that the pressure lives on a fluid submesh, not on the whole
-mesh with its solid rows replaced by identity rows.
+formulation with Laplace mesh motion and a St. Venant-Kirchhoff solid, with every parameter of the problem, boundary
+condition and the Newton stopping rule as in ``cylinder.py`` and turtleFSI. It is adapted from ``fsi2_harmonic.py``
+and ``fsi2_biharmonic_simple.py`` in fenicsx_fsi_solver (https://github.com/ottarph/fenicsx_fsi_solver, MIT), by
+the same author. It differs from turtleFSI in two ways: the pressure lives on a fluid submesh, not on the whole
+mesh with its solid rows replaced by identity rows, and the output is always P2 at the nodes of a degree-2 mesh
+(see below), where ``cylinder.py`` writes P1 (``save_deg=1``).
 
-With both solvers converged to a residual of 1e-15, the displacement, velocity and pressure agree with turtleFSI's
-to a relative 1e-10 or better on ``tests/test_data/cylinder/cylinder.h5``. With the default tolerances they differ
-by a relative 1e-5 to 1e-3, because their Newton iterations differ. turtleFSI assembles its Jacobian with
-quadrature degree 4 (its default; ``cylinder.py`` sets 6, which reaches only the residual) and reuses it for 20
-steps. Its first update of the pressure is also larger: its L2 norm, which the stopping rule tests, is 6.0e-6 in
-the first step against 7.6e-7 here, so turtleFSI takes one more Newton update in that step.
+With both solvers converged to a residual of 1e-16, the displacement, velocity and pressure agree with turtleFSI's
+to 1e-12 relative to each field's largest value, at the mesh vertices of ``tests/test_data/cylinder/cylinder.h5``
+(``T=0.002, theta=0.51``, serial; the largest difference, 9e-13, is in the displacement of the first step). With
+the default tolerances they differ by a relative 1e-5 to 1e-3, because their Newton iterations differ. turtleFSI
+assembles its Jacobian with quadrature degree 4 (its default; ``cylinder.py`` sets 6, which reaches only the
+residual) and reuses it for 20 steps. Its first update of the pressure is also larger: its L2 norm, which the
+stopping rule tests, is 6.0e-6 in the first step against 7.6e-7 here, so turtleFSI takes one more Newton update
+in that step.
 
 Output, in ``folder``:
 
@@ -64,7 +67,6 @@ def cylinder_parameters() -> dict[str, Any]:
         dt=0.001,  # time step [s]
         theta=0.501,  # theta scheme parameter
         save_step=1,  # write every save_step-th step
-        save_deg=2,  # degree of the written displacement and velocity
         atol=1e-6,  # Newton: stop when the residual norm before an update is below atol ...
         rtol=1e-6,  # ... or when the L2 norm of the update is below rtol
         max_it=50,  # maximum number of Newton iterations
