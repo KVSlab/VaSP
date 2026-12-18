@@ -35,6 +35,7 @@ vasp-create-spectrograms-chromagrams = "vasp.postprocessing.postprocessing_h5py.
 vasp-create-spectrum = "vasp.postprocessing.postprocessing_h5py.create_spectrum:main"
 vasp-create-hi-pass-viz = "vasp.postprocessing.postprocessing_h5py.create_hi_pass_viz:main"
 vaspx-create-separate-domain-viz = "vasp.postprocessing.postprocessing_fenicsx.create_separate_domain_visualization:main"
+vaspx-compute-stress = "vasp.postprocessing.postprocessing_fenicsx.compute_stress_strain:main"
 vaspx-convert-mesh = "vasp.preprocessing.convert_mesh:main"
 
 [project.optional-dependencies]
