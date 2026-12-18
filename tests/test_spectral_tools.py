@@ -290,7 +290,7 @@ def test_spectrograms_cache_only_the_sampling_region(legacy_run, tmp_path):
 
 def test_spectra_of_all_rows_at_once_match_row_by_row():
     """get_psd, get_spectrogram and filter_time_data treat the rows at once, as the row-by-row loops did."""
-    from scipy.signal import filtfilt, periodogram, spectrogram
+    from scipy.signal import periodogram, sosfiltfilt, spectrogram
 
     df = pd.DataFrame(np.random.default_rng(0).standard_normal((7, 300)))
     fs = 1000.0
@@ -310,9 +310,22 @@ def test_spectra_of_all_rows_at_once_match_row_by_row():
     np.testing.assert_allclose(Pxx, np.mean([p for _, _, p in rows], axis=0), rtol=1e-12)
 
     filtered = filter_time_data(df, fs)
-    b, a = butter_bandpass(25.0, 15000.0, fs, order=6, btype="highpass")
-    np.testing.assert_allclose(filtered.to_numpy(), [filtfilt(b, a, row) for row in df.to_numpy()], rtol=1e-12)
+    sos = butter_bandpass(25.0, 15000.0, fs, order=6, btype="highpass", output="sos")
+    np.testing.assert_allclose(filtered.to_numpy(), [sosfiltfilt(sos, row) for row in df.to_numpy()], rtol=1e-12)
     assert filtered.index.equals(df.index)
+
+
+@pytest.mark.parametrize("fs", [1e3, 2e4, 4e4, 1e5])
+def test_high_pass_filter_at_high_sampling_rates(fs):
+    """filter_time_data's 25 Hz high-pass keeps 200 Hz and removes an offset and 2 Hz, also at sampling rates where
+    the transfer function's coefficients are inaccurate (20 kHz) or unstable (40 kHz)."""
+    t = np.arange(round(0.5 * fs)) / fs
+    tone = np.sin(2 * np.pi * 200 * t)
+    df = pd.DataFrame(np.stack([tone + 1, tone + np.sin(2 * np.pi * 2 * t)]), columns=t)
+    filtered = filter_time_data(df, fs, lowcut=25.0)
+    assert filtered.columns.equals(df.columns)
+    middle = slice(len(t) // 4, 3 * len(t) // 4)
+    np.testing.assert_allclose(filtered.to_numpy()[:, middle], np.stack([tone, tone])[:, middle], atol=5e-3)
 
 
 def test_pressure_with_the_default_component(legacy_run, monkeypatch):

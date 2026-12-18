@@ -16,7 +16,7 @@ from typing import Union, Optional, Literal
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.signal import butter, filtfilt, spectrogram, periodogram
+from scipy.signal import butter, filtfilt, sosfiltfilt, spectrogram, periodogram
 from scipy.interpolate import RectBivariateSpline
 from scipy.io import wavfile
 
@@ -507,7 +507,8 @@ def spectrogram_scaling(Pxx_mean: np.ndarray, lower_thresh: float) -> tuple:
     return Pxx_scaled, max_val, min_val, lower_thresh
 
 
-def butter_bandpass(lowcut: float, highcut: float, fs: float, order: int = 5, btype: str = 'band') -> tuple:
+def butter_bandpass(lowcut: float, highcut: float, fs: float, order: int = 5, btype: str = 'band',
+                    output: Literal['ba', 'sos'] = 'ba'):
     """
     Design a Butterworth bandpass, bandstop, highpass, or lowpass filter.
 
@@ -517,26 +518,29 @@ def butter_bandpass(lowcut: float, highcut: float, fs: float, order: int = 5, bt
         fs (float): Sampling frequency in samples per second.
         order (int, optional): Order of the filter. Default is 5.
         btype (str, optional): Type of filter ('band', 'stop', 'highpass', 'lowpass', or 'bandpass'). Default is 'band'.
+        output (str, optional): 'ba' for the coefficients of the transfer function, or 'sos' for second-order
+            sections, which stay accurate when the cutoff is a small fraction of the sampling frequency. Default is
+            'ba'.
 
     Returns:
-        tuple: Numerator (b) and denominator (a) coefficients of the filter.
+        tuple or np.ndarray: Numerator (b) and denominator (a) coefficients of the filter, or its second-order
+            sections.
     """
     nyq = 0.5 * fs
     low = lowcut / nyq
     high = highcut / nyq
 
     if btype == 'band':
-        b, a = butter(order, [low, high], btype='band')
+        return butter(order, [low, high], btype='band', output=output)
     elif btype == 'stop':
-        b, a = butter(order, [low, high], btype='bandstop')
+        return butter(order, [low, high], btype='bandstop', output=output)
     elif btype == 'highpass':
-        b, a = butter(order, low, btype='highpass')
+        return butter(order, low, btype='highpass', output=output)
     elif btype == 'lowpass':
-        b, a = butter(order, high, btype='lowpass')
+        return butter(order, high, btype='lowpass', output=output)
     elif 'pass' in btype:
-        b, a = butter(order, [low, high], btype='bandpass')
-
-    return b, a
+        return butter(order, [low, high], btype='bandpass', output=output)
+    raise ValueError(f"Unknown filter type '{btype}'")
 
 
 def butter_bandpass_filter(data: np.ndarray, lowcut: float = 25.0, highcut: float = 15000.0, fs: float = 2500.0,
@@ -579,11 +583,14 @@ def filter_time_data(df: pd.DataFrame, fs: float, lowcut: float = 25.0, highcut:
     Returns:
         pd.DataFrame: DataFrame containing filtered time series data.
 
+    The filter is applied forwards and backwards, as second-order sections: the transfer function's coefficients
+    lose accuracy as the cutoff gets small relative to fs, and with 25 Hz at 40 kHz the filter is unstable.
+
     Author:
         Daniel Macdonald
     """
-    b, a = butter_bandpass(lowcut, highcut, fs, order=order, btype=btype)
-    return pd.DataFrame(filtfilt(b, a, df.to_numpy(), axis=-1), index=df.index, columns=df.columns)
+    sos = butter_bandpass(lowcut, highcut, fs, order=order, btype=btype, output='sos')
+    return pd.DataFrame(sosfiltfilt(sos, df.to_numpy(), axis=-1), index=df.index, columns=df.columns)
 
 
 def compute_average_spectrogram(df: pd.DataFrame, fs: float, nWindow: int, overlapFrac: float, window: str,
