@@ -1,0 +1,54 @@
+# Tests of the FEniCSx (dolfinx) port, in the official dolfinx image. Linux only for now.
+name: FEniCSx tests
+
+# On pull requests into any branch, so that PRs stacked on other PRs are tested too
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+# A new push to a branch or pull request cancels its runs still going
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-fenicsx:
+    name: Test the FEniCSx tools
+    runs-on: ubuntu-latest
+    container: ghcr.io/fenics/dolfinx/dolfinx:v0.12.0
+    env:
+      OMP_NUM_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Install h5py against the image's parallel HDF5
+        # The image has Ubuntu's OpenMPI HDF5, linked at HDF5_ROOT (/usr/lib/hdf5-mpi)
+        run: |
+          python3 -m pip install cython pkgconfig setuptools
+          HDF5_MPI=ON HDF5_DIR="${HDF5_ROOT:-/usr/lib/hdf5-mpi}" CC=mpicc \
+            python3 -m pip install --no-binary=h5py --no-build-isolation h5py
+
+      - name: Install VaSP and the FEniCSx dependencies
+        # The fenicsx extra of pyproject.toml, read from it, at the versions of constraints-fenicsx.txt, which are
+        # known to work with the image's dolfinx; scifem compiles against dolfinx. VaSP's own dependencies (VaMPy)
+        # are legacy-only, hence --no-deps.
+        run: |
+          python3 -m pip install --no-build-isolation -c .github/constraints-fenicsx.txt $(python3 -c "import tomllib; \
+            print(' '.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['fenicsx']))")
+          python3 -m pip install --no-deps --editable .
+          python3 -m pip install pytest
+
+      - name: Run tests in serial
+        run: python3 -m pytest -o addopts="" tests/fenicsx
+
+      - name: Run tests on 2 ranks
+        run: mpiexec -n 2 python3 -m pytest -o addopts="" tests/fenicsx
+
+      - name: Run tests on 3 ranks
+        # The runners have 2 cores, and Open MPI refuses more ranks than cores unless told to oversubscribe
+        run: mpiexec -n 3 --map-by :OVERSUBSCRIBE python3 -m pytest -o addopts="" tests/fenicsx
