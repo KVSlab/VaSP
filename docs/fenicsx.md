@@ -154,7 +154,8 @@ mpirun -n 4 vaspx-create-separate-domain-viz --folder <run> --start-time 0.951 -
 It writes `fluid.vtkhdf` and `solid.vtkhdf` in the output folder, each with the submesh of its domain (degree 2,
 as in `fsi.vtkhdf`) and the selected fields at the selected steps. The values are those of `fsi.vtkhdf` at the
 same nodes, copied, not interpolated. The solid is the cells of every solid tag of `parameters.json`; when there
-are several (one per material), the file also holds them as the cell tags `domains`.
+are several (one per material), the file also holds them as the cell tags `domains`. If no cell has the tags of
+a domain, as after a typo in `parameters.json`, the tool stops before writing anything.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

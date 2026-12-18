@@ -56,11 +56,15 @@ def create_separate_domain_visualization(inputs: Sequence[str | Path], parameter
     tag_of_cell[run.cell_tags.indices] = run.cell_tags.values
 
     tags = {"fluid": [prm.fluid_tag], "solid": prm.solid_tags}
+    # The cells of each domain; checked for all domains before any file is written
+    cells_of = {domain: np.flatnonzero(np.isin(tag_of_cell, tags[domain])).astype(np.int32)
+                for domain, names in selected.items() if names}
+    for domain, cells in cells_of.items():
+        if comm.allreduce(len(cells)) == 0:
+            raise ValueError(f"No cells have the {domain} cell tags {tags[domain]}")
     domains = []  # (path, node map, {field: submesh function})
-    for domain, names in selected.items():
-        if not names:
-            continue
-        cells = np.flatnonzero(np.isin(tag_of_cell, tags[domain])).astype(np.int32)
+    for domain, cells in cells_of.items():
+        names = selected[domain]
         submesh, cell_map, _, nodes = dolfinx.mesh.create_submesh(mesh, tdim, cells)
         path = output / f"{domain}.vtkhdf"
         io4dolfinx.write_mesh(path, submesh, time=steps[0].time, backend="vtkhdf", backend_args=backend_args)
