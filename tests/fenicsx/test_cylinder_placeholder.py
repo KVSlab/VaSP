@@ -64,7 +64,7 @@ def test_cylinder_placeholder(shared_tmp_path):
     assert np.all(p.x.array[np.setdiff1d(solid, fluid)] == 0.0)
 
     # Regression values of this solver. They agree with turtleFSI's to a relative 1e-3, the difference coming
-    # from its Newton solver (see the cylinder module); converged tightly the two agree to 1e-10.
+    # from its Newton solver (see the cylinder module); converged tightly the two agree to 1e-12.
     np.testing.assert_allclose(max_norm(d), 8.907610991772582e-08, rtol=1e-6)
     np.testing.assert_allclose(max_norm(v), 0.0016459539822302391, rtol=1e-6)
     np.testing.assert_allclose(max_norm(p), 0.9181499921621777, rtol=1e-6)
