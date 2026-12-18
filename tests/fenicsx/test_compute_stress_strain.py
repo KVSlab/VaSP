@@ -156,6 +156,28 @@ def test_unknown_material(shared_tmp_path):
                               shared_tmp_path / "out", verbose=False)
 
 
+def test_turtlefsi_names(shared_tmp_path):
+    """turtleFSI's StVenantKirchoff and StVenantKirchoffEnergy are St Venant-Kirchhoff."""
+    comm = MPI.COMM_WORLD
+    materials = [dict(model=model, **MATERIALS["StVenantKirchhoff"])
+                 for model in ("StVenantKirchoff", "StVenantKirchoffEnergy")]
+    write_run(shared_tmp_path, materials, [0.5], comm)
+    output = shared_tmp_path / "out"
+    compute_stress_strain([shared_tmp_path / "fsi.vtkhdf"], shared_tmp_path / "parameters.json", output,
+                          verbose=False)
+    if comm.rank != 0:
+        return
+    with VTKHDFFile(output / OUTPUT_NAME) as f:
+        tags = f.read_cell_data("domains", 0).ravel()
+        assert sorted(set(tags)) == [2, 3]
+        F = deformation_gradient(0.5, _midpoints(f))
+        m = MATERIALS["StVenantKirchhoff"]
+        sigma = np.array([F_c @ expected_second_piola_kirchhoff(F_c, "StVenantKirchhoff", m) @ F_c.T
+                          / np.linalg.det(F_c) for F_c in F])
+        np.testing.assert_allclose(f.read_cell_data("TrueStress", 0).reshape(-1, 3, 3), sigma,
+                                   rtol=1e-10, atol=1e-10 * np.abs(sigma).max())
+
+
 def _by_cell(path: Path, names: list[str]) -> dict[str, np.ndarray]:
     """The fields of each step in an order independent of the partition: by the cell midpoints."""
     with VTKHDFFile(path) as f:

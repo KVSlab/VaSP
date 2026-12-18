@@ -188,14 +188,17 @@ $I_2 = (I_1^2 - \operatorname{tr}(\mathbf{C}^2)) / 2$:
 
 | `model` | Parameters | |
 | --- | --- | --- |
-| `StVenantKirchhoff` | `mu_s`, `lambda_s` | $\mathbf{S} = \lambda_s \operatorname{tr}(\mathbf{E}) \mathbf{I} + 2 \mu_s \mathbf{E}$ |
+| `StVenantKirchhoff` (or turtleFSI's `StVenantKirchoff`, `StVenantKirchoffEnergy`) | `mu_s`, `lambda_s` | $\mathbf{S} = \lambda_s \operatorname{tr}(\mathbf{E}) \mathbf{I} + 2 \mu_s \mathbf{E}$ |
 | `NeoHookean` | `mu_s`, `lambda_s` | $W = \frac{\mu_s}{2} (I_1 - 3 - 2 \ln J) + \frac{\lambda_s}{2} (J - 1)^2$ |
 | `MooneyRivlin` | `mu_s`, `lambda_s`, `C01`, `C10`, `C11` | $W = C_{10} (\bar I_1 - 3) + C_{01} (\bar I_2 - 3) + C_{11} (\bar I_1 - 3)(\bar I_2 - 3) + \frac{K}{2} (J - 1)^2$, with $\bar I_1 = J^{-2/3} I_1$, $\bar I_2 = J^{-4/3} I_2$, $K = \lambda_s + \frac{2}{3} \mu_s$ |
 | `Gent` | `mu_s`, `Jm` | $W = -\frac{\mu_s}{2} \left(J_m \ln\left(1 - \frac{I_1 - 3}{J_m}\right) + 2 \ln J\right)$ |
 
 For a model given by its strain energy $W$, $\mathbf{S} = \mathbf{F}^{-1} \partial W / \partial \mathbf{F}$. These
-are the hyperelastic models of turtleFSI (whose `StVenantKirchoff` is `StVenantKirchhoff` here); its viscous
-term is not part of the stress here, as in the legacy tool.
+are the hyperelastic models of turtleFSI, and its names are accepted: `StVenantKirchoff` is `StVenantKirchhoff`,
+and so is `StVenantKirchoffEnergy`, which turtleFSI computes from
+$W = \frac{\lambda_s}{2} \operatorname{tr}(\mathbf{E})^2 + \mu_s \operatorname{tr}(\mathbf{E}^2)$, whose
+$\partial W / \partial \mathbf{E}$ is the same $\mathbf{S}$. turtleFSI's viscous term is not part of the stress
+here, as in the legacy tool.
 
 ## Fluid and solid visualization
 
