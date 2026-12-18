@@ -27,6 +27,21 @@ from scipy.spatial import cKDTree
 
 # Read rows one by one (an h5py point selection) instead of the block that spans them below this fill ratio
 _SPARSE_READ_RATIO = 1 / 64
+# Times closer than this fraction of the smallest time step of a run are the same time. Times accumulated by
+# t += dt drift from n * dt by much more than round-off (1.7e-12 after 95,100 steps of 1e-5), but stay far closer
+# than a time step
+TIME_TOLERANCE = 1e-3
+
+
+def time_tolerance(*times: npt.ArrayLike) -> float:
+    """The tolerance within which two times of a run are the same: :py:data:`TIME_TOLERANCE` times the smallest
+    time step within any of the series ``times`` (or a relative 1e-12 if none has two steps)."""
+    arrays = [np.sort(np.asarray(t, dtype=np.float64).ravel()) for t in times]
+    spacings = np.concatenate([np.diff(t) for t in arrays] + [np.empty(0)])
+    spacings = spacings[spacings > 0]
+    if len(spacings):
+        return TIME_TOLERANCE * float(np.min(spacings))
+    return 1e-12 * max((float(np.max(np.abs(t))) for t in arrays if len(t)), default=0.0)
 
 
 class VTKHDFFile:
@@ -179,21 +194,21 @@ def time_series(files: Sequence[VTKHDFFile], names: Iterable[str] | None = None)
     """The steps of a run written to ``files`` in time order: the steps of each file at which every one of the
     arrays ``names`` was written, or without ``names``, the steps that hold data (see
     :py:meth:`VTKHDFFile.data_steps`). Where files overlap in time, the later file takes over from its first such
-    step."""
+    step. Times within :py:func:`time_tolerance` of the files' steps are the same."""
     names = None if names is None else list(names)
     written = [f.data_steps(names) for f in files]
     for f, steps in zip(files, written):
         if len(steps) == 0:
             raise ValueError(f"{f.path} has no step with {'data' if names is None else ', '.join(names)}")
     starts = [f.times[steps[0]] for f, steps in zip(files, written)]
-    if np.any(np.diff(starts) <= 0):
+    tol = time_tolerance(*(f.times[steps] for f, steps in zip(files, written)))
+    if np.any(np.diff(starts) <= tol):
         raise ValueError(f"{[str(f.path) for f in files]} don't start in increasing time order: are the files "
                          "given in time order?")
     run: list[Step] = []
     for k, (f, steps) in enumerate(zip(files, written)):
         end = starts[k + 1] if k + 1 < len(files) else np.inf
-        run.extend(Step(float(f.times[i]), k, int(i)) for i in steps
-                   if f.times[i] < end and not np.isclose(f.times[i], end, rtol=1e-12, atol=0))
+        run.extend(Step(float(f.times[i]), k, int(i)) for i in steps if f.times[i] < end - tol)
     if np.any(np.diff([s.time for s in run]) <= 0):
         raise ValueError(f"The steps of {[str(f.path) for f in files]} are not in increasing time order")
     return run
@@ -201,9 +216,10 @@ def time_series(files: Sequence[VTKHDFFile], names: Iterable[str] | None = None)
 
 def select_steps(steps: Sequence[Step], start: float | None = None, end: float | None = None,
                  stride: int = 1) -> list[Step]:
-    """Every ``stride``-th of ``steps`` with ``start <= t <= end``."""
+    """Every ``stride``-th of ``steps`` with ``start <= t <= end``, up to :py:func:`time_tolerance` of the steps."""
+    tol = time_tolerance([s.time for s in steps])
     selected = [s for s in steps
-                if (start is None or s.time >= start - 1e-12) and (end is None or s.time <= end + 1e-12)]
+                if (start is None or s.time >= start - tol) and (end is None or s.time <= end + tol)]
     return selected[::stride]
 
 

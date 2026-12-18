@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 import shutil
+from pathlib import Path
 
 import dolfinx
 import h5py
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 from mpi4py import MPI
 
-from vasp.postprocessing.vtkhdf import VTKHDFFile, match_points, time_series
+from vasp.postprocessing.vtkhdf import Step, VTKHDFFile, match_points, select_steps, time_series
 
 
 def test_read_point_data_as_io4dolfinx(cylinder_run):
@@ -119,3 +120,30 @@ def test_steps_without_data(shared_tmp_path):
         assert [s.index for s in time_series([f], ["w"])] == [2]
         with pytest.raises(ValueError, match="no step with w, c"):
             time_series([f], ["w", "c"])
+
+
+class _Times:
+    """A stand-in for a VTKHDFFile with data at the steps ``times``."""
+
+    def __init__(self, times, path: str):
+        self.times, self.path = np.asarray(times), Path(path)
+
+    def data_steps(self, names=None):
+        return np.arange(len(self.times))
+
+
+def test_times_accumulated_by_time_steps():
+    """Times accumulated by t += dt drift by far more than round-off, but are still matched to the time step."""
+    dt, t, times = 1e-5, 0.0, []
+    for _ in range(95_100):
+        t += dt
+        times.append(t)
+    assert 1e-12 < 0.951 - times[-1] < 1e-11
+    steps = time_series([_Times(times, "run.vtkhdf")])
+    assert select_steps(steps, start=0.951) == [steps[-1]] and select_steps(steps, end=0.951)[-1] == steps[-1]
+    assert len(select_steps(steps, start=0.95, end=0.951)) == 101
+
+    # A restart from t = 0.951, with its times computed afresh, takes over from the earlier file's 0.951
+    restart = _Times(0.951 + dt * np.arange(5), "restart.vtkhdf")
+    run = time_series([_Times(times, "run.vtkhdf"), restart])
+    assert len(run) == 95_099 + 5 and run[95_098] == steps[-2] and run[95_099] == Step(0.951, 1, 0)
