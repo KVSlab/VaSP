@@ -38,6 +38,7 @@ vaspx-create-spectrum = "vasp.postprocessing.postprocessing_h5py.vtkhdf_spectra:
 vaspx-create-spectrograms-chromagrams = "vasp.postprocessing.postprocessing_h5py.vtkhdf_spectra:main_spectrograms"
 vaspx-create-separate-domain-viz = "vasp.postprocessing.postprocessing_fenicsx.create_separate_domain_visualization:main"
 vaspx-compute-stress = "vasp.postprocessing.postprocessing_fenicsx.compute_stress_strain:main"
+vaspx-create-hi-pass-viz = "vasp.postprocessing.postprocessing_fenicsx.create_hi_pass_visualization:main"
 vaspx-convert-mesh = "vasp.preprocessing.convert_mesh:main"
 
 [project.optional-dependencies]

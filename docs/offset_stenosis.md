@@ -377,6 +377,8 @@ and
 vasp-create-hi-pass-viz --folder offset_stenosis_results/1 -q d --start-time 0.951 --end-time 1.902 --bands 150 170
 ```
 
+For a run in the VTKHDF format of the FEniCSx tools, `vaspx-create-hi-pass-viz` does the same in one call, with `--bands 70 90 150 170` (see [FEniCSx post-processing](fenicsx.md)).
+
 Those two modes correspond to the specific motion of the stenosis wall, as shown in {numref}`stenosis_modes`.
 
 
