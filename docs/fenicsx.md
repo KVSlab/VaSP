@@ -167,8 +167,8 @@ a domain, as after a typo in `parameters.json`, the tool stops before writing an
 The fields are `displacement`, `velocity` and `pressure`. To see the deformed wall, apply ParaView's *Warp By
 Vector* to `displacement`; add `displacement` (the mesh motion) to `--fluid-fields` to do the same for the fluid.
 
-On a 100k-cell aneurysm (120,123 nodes, 101 steps) it took 4.6 s on one rank and 3.2 s on four, and wrote
-390 MB.
+On the 100k aneurysm mesh (86,699 cells, 120,123 nodes, 101 steps) it took 4.6 s on one rank and 3.2 s on
+four, and wrote 390 MB.
 
 ## What replaces the legacy mesh and HDF5 steps
 
