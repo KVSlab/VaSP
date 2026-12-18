@@ -425,3 +425,24 @@ def test_compute_hemodynamics_requires_displacement(cylinder_run, shared_tmp_pat
     write_poiseuille_run(cylinder_run / "fsi.vtkhdf", folder, [1.0, 0.5], [0.001, 0.002], 0.5e-3, 0.2)
     with pytest.raises(ValueError, match="No displacement in .*fsi.vtkhdf"):
         main(["--folder", str(folder)])
+
+
+def test_compute_hemodynamics_no_wss(cylinder_run, shared_tmp_path):
+    """With --no-wss there is no wss.vtkhdf, not even a stale one from an earlier run."""
+    from mpi4py import MPI
+
+    from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import main
+
+    comm = MPI.COMM_WORLD
+    folder = shared_tmp_path / "poiseuille_no_wss"
+    times = [0.001, 0.002, 0.004]
+    write_poiseuille_run(cylinder_run / "fsi.vtkhdf", folder, [1.0, 0.5, -0.25], times, 0.5e-3, 0.2, np.zeros((3, 3)))
+    output = folder / "postprocessing"
+    if comm.rank == 0:
+        output.mkdir()
+        (output / "wss.vtkhdf").write_text("from an earlier run")
+    comm.barrier()
+    main(["--folder", str(folder), "--no-wss"])
+    comm.barrier()
+    assert not (output / "wss.vtkhdf").exists()
+    assert (output / "hemodynamic_indices.vtkhdf").exists()
