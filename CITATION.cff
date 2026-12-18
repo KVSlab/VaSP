@@ -3,7 +3,7 @@ message: "If you use this software, please cite the following paper."
 type: software
 title: "VaSP - Vascular Fluid-Structure Interaction Pipeline"
 version: "0.1.0"
-license: "GPL-3.0-or-later"
+license: "LGPL-3.0-or-later"
 repository-code: "https://github.com/KVSlab/VaSP"
 url: "https://kvslab.github.io/VaSP/"
 authors:

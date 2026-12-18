@@ -1,6 +1,6 @@
 # Copyright (c) 2023 David Bruneau
 # Modified by Kei Yamamoto 2023
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: LGPL-3.0-or-later
 
 import json
 import numpy as np

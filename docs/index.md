@@ -9,7 +9,7 @@ In this documentation, we provide a detailed guide on how to use VaSP for perfor
 ```
 
 ## License
-This software is licensed under the GNU GPL, version 3 or (at your option) any later version.
+This software is licensed under the GNU LGPL, version 3 or (at your option) any later version.
 
 ## Authors
 * [David Bruneau](https://github.com/dbruneau-mie)
