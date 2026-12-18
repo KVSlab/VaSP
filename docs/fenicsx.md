@@ -171,7 +171,7 @@ Output, in `--output` (default `<run>/postprocessing/`):
 
 - `stress_strain.vtkhdf`: the four fields at each step, and the cell tag of each cell as cell data `domains`
   (to pick out a material with ParaView's *Threshold*)
-- `stress_strain_avg.vtkhdf`: the two time averages, with `domains`
+- `stress_strain_avg.vtkhdf`: the two time averages, with `domains`, at the time of the last step
 
 Both are written with io4dolfinx on the solid cells of the run's mesh, with the fields as cell data. A step takes
 20 values per solid cell, 160 bytes: a run with 26,730 solid cells (of 86,699) writes 4.3 MB per step, against

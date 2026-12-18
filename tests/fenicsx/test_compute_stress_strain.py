@@ -143,6 +143,7 @@ def test_against_closed_form(shared_tmp_path):
             max_principal.append((mps, mpe))
 
     with VTKHDFFile(output / AVERAGE_NAME) as f:
+        np.testing.assert_allclose(f.times, selected[-1:])  # as vaspx-compute-hemo's indices
         np.testing.assert_allclose(_midpoints(f), x)
         s_avg, e_avg = np.trapezoid(np.array(max_principal), selected, axis=0) / (selected[-1] - selected[0])
         np.testing.assert_allclose(f.read_cell_data("MaxPrincipalStress_avg", 0).ravel(), s_avg, rtol=1e-10)
