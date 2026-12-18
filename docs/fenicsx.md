@@ -68,6 +68,56 @@ For example, that of the cylinder test case:
 the first file, and any point data at any step, onto that mesh or a submesh of it. Tools that don't need dolfinx
 use `vasp.postprocessing.vtkhdf`, which reads the same files with `h5py` alone.
 
+## `vaspx-compute-hemo`: wall shear stress and hemodynamic indices
+
+```console
+mpirun -n 8 vaspx-compute-hemo --folder <run> [--start-time T0] [--end-time T1] [--stride N] [--no-wss]
+```
+
+The wall is the fluid–solid interface: the facets tagged `fsi` in `parameters.json` (a tag or a list of tags).
+At each selected step, the wall shear stress is the tangential part of the viscous traction of the velocity,
+evaluated on the fluid side of each wall triangle at its midpoint (a DG0 vector field on the wall). It is
+interpolated directly onto the wall, with no projection and no linear solve. The pressure is left out, since it
+only adds to the normal traction. From Python, the `Stress` class of
+`vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics` evaluates the WSS in any discontinuous vector
+space on the wall, such as DG1; the tool uses DG0, which it writes as cell data.
+
+The wall is the deformed one, at the displacement $\mathbf{d}$ of the step. With
+$\mathbf{F} = \mathbf{I} + \nabla \mathbf{d}$, the velocity gradient on the deformed wall is
+$\nabla \mathbf{u} \, \mathbf{F}^{-1}$, and its normal follows from the reference normal $\mathbf{N}$ by Nanson's
+formula, $\mathbf{n} = \mathbf{F}^{-T} \mathbf{N} / |\mathbf{F}^{-T} \mathbf{N}|$. Then
+$\boldsymbol{\sigma} = \mu (\mathbf{G} + \mathbf{G}^T)$ with $\mathbf{G} = \nabla \mathbf{u} \, \mathbf{F}^{-1}$,
+the traction is $\mathbf{t} = -\boldsymbol{\sigma} \mathbf{n}$, and the WSS is
+$\mathbf{t} - (\mathbf{t} \cdot \mathbf{n}) \mathbf{n}$. The tool stops with an error if the run has no
+`displacement`, which the run folder must hold. The values are tractions on the deformed wall, but the output is
+written on the reference triangles, with the displacement of the wall to warp them by.
+
+The midpoint value is the average over the triangle where the WSS is linear on it, as it is for a P2 velocity on
+an undeformed, straight wall (or one moved by an affine displacement). Otherwise, on the deformed wall, $\mathbf{F}^{-1}$ and the normal vary over the triangle, the
+WSS is not linear there, and the midpoint value is an approximation of the average. The legacy
+`vasp-compute-hemo` used the reference wall: on a deformed wall its WSS is off by the order of the strain.
+
+The indices are the time averages over the selected steps of VaMPy's definitions: TAWSS, OSI, RRT, ECAP and
+TWSSG. The averages use the trapezoidal rule, so the steps don't have to be equally spaced. Where the
+denominator of OSI, RRT or ECAP is zero, the index is 0. These are deliberate changes from the legacy
+`vasp-compute-hemo`, so its values differ slightly: it took the plain mean of the steps, added the WSS of the
+first step over the time step to TWSSG, and gave NaN where the WSS is zero.
+`tests/fenicsx/test_hemodynamic_indices_regression.py` checks the indices against closed-form values for WSS that
+varies linearly between steps, where the trapezoidal rule is exact, and `tests/test_hemodynamic_indices_v11.py` runs
+the same cases on the legacy tool, which fails them.
+
+Output, in `<run>/postprocessing/`, as cell data on the wall triangles:
+
+- `wss.vtkhdf`: `WSS` at every selected step, and the run's `displacement` of the wall as point data, to show the
+  deformed wall with ParaView's Warp By Vector. With `--no-wss` this file is not written at all, and one left by
+  an earlier run is removed, so that it can't be mistaken for the output of this one.
+- `hemodynamic_indices.vtkhdf`: `TAWSS`, `OSI`, `RRT`, `ECAP` and `TWSSG`. The file holds a single time step,
+  stamped with the time of the last selected step (not the middle or the start of the averaging window).
+
+On the 100k aneurysm mesh (4455 wall triangles, 101 steps), the tool takes about 3.5 s on 1–8 ranks,
+start-up included. The legacy chain on the same window took 14 s for refine, separate and create-hdf5, then
+145 s for `vasp-compute-hemo` on 8 ranks.
+
 ## Installing and testing
 
 In an environment with dolfinx 0.12 (conda-forge, the `ghcr.io/fenics/dolfinx/dolfinx:v0.12.0` image, or a
