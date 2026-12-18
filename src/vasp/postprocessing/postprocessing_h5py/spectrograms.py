@@ -23,7 +23,7 @@ from scipy.io import wavfile
 from vasp.postprocessing.postprocessing_h5py.chroma_filters import normalize, chroma_filterbank
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
     cache_has_ids, read_npz_rows, get_wss_coords, get_coords, get_interface_ids, \
-    get_domain_ids_specified_region
+    get_domain_ids_specified_region, get_sampling_constants
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 
 
@@ -782,27 +782,6 @@ def plot_chromagram(fig1: plt.Figure, ax1: plt.Axes, bins: np.ndarray, chroma: n
         fig1.savefig(path)
         path_csv = Path(path).with_suffix(".csv")
         np.savetxt(path_csv, chroma, delimiter=",")
-
-
-def get_sampling_constants(df: pd.DataFrame, start_t: float, end_t: float) -> tuple:
-    """
-    Get sampling constants such as period, number of samples, and sample rate.
-
-    Args:
-        df (pd.DataFrame): Input DataFrame containing time series data.
-        start_t (float): Start time of the data.
-        end_t (float): End time of the data.
-
-    Returns:
-        tuple: Period, number of samples, and sample rate.
-
-    Author:
-        Daniel Macdonald
-    """
-    T = end_t - start_t
-    nsamples = df.shape[1]
-    fs = nsamples / T
-    return T, nsamples, fs
 
 
 def sonify_point(case_name: str, quantity: str, df, start_t: float, end_t: float, overlap_frac: float, lowcut: float,
