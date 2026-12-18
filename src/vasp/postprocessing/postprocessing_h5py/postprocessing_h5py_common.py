@@ -82,6 +82,37 @@ def read_wss_wall(group: h5py.Group) -> Tuple[np.ndarray, np.ndarray]:
     return cell_dofs.reshape(len(cells), 3, nodes).transpose(0, 2, 1), topology[cells]
 
 
+def dg1_node_dofs(dof_info: dict, num_components: int) -> np.ndarray:
+    """
+    The dofs of each node of a DG1 function written with ``write_checkpoint``, from the ``cells``, ``x_cell_dofs``
+    and ``cell_dofs`` of its step group (as in the ``dof_info`` of :py:func:`create_transformed_matrix`).
+
+    The rows are the cell nodes, cell by cell in the order of the global cell index, so the rows of two DG1 functions
+    on one mesh (e.g. vasp-compute-stress's tensors and MaxPrincipalStrain) are the same nodes. Each row holds the
+    dof of every component (row-major for a tensor). Unlike a reshape of the vector into rows of ``num_components``,
+    this holds whatever order dolfin numbered the dofs in: vasp-compute-stress writes with
+    ``reorder_dofs_serial = False``, which groups a cell's dofs by component instead of by node.
+
+    Args:
+        dof_info (dict): ``cells``, ``x_cell_dofs`` and ``cell_dofs`` of the step group.
+        num_components (int): The value size: 9 for a 3D tensor, 1 for a scalar.
+
+    Returns:
+        np.ndarray: The dofs, shape (cell nodes, num_components).
+    """
+    cells, x_cell_dofs, cell_dofs = (np.asarray(dof_info[name]).astype(np.int64).ravel()
+                                     for name in ["cells", "x_cell_dofs", "cell_dofs"])
+    dofs_per_cell = np.diff(x_cell_dofs)
+    if len(dofs_per_cell) != len(cells) or np.any(dofs_per_cell != dofs_per_cell[0]) \
+            or dofs_per_cell[0] % num_components:
+        raise ValueError(f"Not a DG function with {num_components} components on cells of one type")
+    nodes = dofs_per_cell[0] // num_components
+    order = np.argsort(cells, kind="stable")
+    # A cell's dofs are listed component by component
+    dofs = cell_dofs[x_cell_dofs[:-1][order, None] + np.arange(dofs_per_cell[0])]
+    return dofs.reshape(len(cells), num_components, nodes).transpose(0, 2, 1).reshape(-1, num_components)
+
+
 def wss_vertex_magnitude(vector: np.ndarray, dofs: np.ndarray, vertices: np.ndarray, num_vertices: int) -> np.ndarray:
     """The magnitude of the WSS at each wall vertex: the mean of the DG1 magnitudes of the vertex's cells there."""
     magnitude = LA.norm(vector[dofs], axis=-1)
@@ -216,7 +247,13 @@ def matrix_times(input_path: Union[str, Path], quantity: str, start_t: float, en
     return np.asarray(time_ts)[select_steps(time_ts, start_t, end_t, stride)]
 
 
-def cache_matches(filepath: Union[str, Path], times: np.ndarray, ids: Optional[np.ndarray] = None) -> bool:
+# The row layout of the stress and strain matrices: the cell nodes of dg1_node_dofs. Caches without it took the rows
+# from a reshape of the vector, which mixed the tensor's components
+TENSOR_LAYOUT = "dg1_cell_nodes"
+
+
+def cache_matches(filepath: Union[str, Path], times: np.ndarray, ids: Optional[np.ndarray] = None,
+                  layout: Optional[str] = None) -> bool:
     """
     Whether the npz file ``filepath`` exists and holds a matrix of :py:func:`create_transformed_matrix` that can be
     used as it is.
@@ -225,6 +262,8 @@ def cache_matches(filepath: Union[str, Path], times: np.ndarray, ids: Optional[n
         filepath (str or Path): Path to the npz file.
         times (np.ndarray): The times its columns must have, from :py:func:`matrix_times`.
         ids (np.ndarray, optional): The nodes its rows must belong to, sorted; not checked if None.
+        layout (str, optional): The row layout it must have been made with (TENSOR_LAYOUT for stress and strain);
+            not checked if None.
 
     Returns:
         bool: False if the file is missing, has no ``times`` (made before they were stored, with other steps),
@@ -238,6 +277,8 @@ def cache_matches(filepath: Union[str, Path], times: np.ndarray, ids: Optional[n
                 or not np.allclose(data["times"], times, rtol=1e-12, atol=0):
             return False
         if ids is not None and ("ids" not in data.files or not np.array_equal(data["ids"], ids)):
+            return False
+        if layout is not None and ("layout" not in data.files or str(data["layout"]) != layout):
             return False
         component = data["component"]
         return component.shape[1] == len(times) and bool(np.any(component[:, -1] != 0))
@@ -393,8 +434,9 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
 
     vector_array = vector_data[array_name][:, :]
     if quantity in {"stress", "strain"}:
-        reshaped_num_rows = int((vector_array.shape[0]) / 9)
-        vector_array = vector_array.reshape((reshaped_num_rows, 9))
+        assert dof_info_dict is not None
+        # The dofs of the 9 components of each cell node
+        tensor_dofs = dg1_node_dofs(dof_info_dict, 9)
 
     # For wss/mps/strain, there is no need to get the ids from the mesh file
     # vector_array = vector_array_all[ids, :]
@@ -410,7 +452,7 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         raise ValueError(f"No timesteps of {xdmf_path} between {start_t} and {end_t}")
 
     # Get shape of output data
-    num_rows = vector_array.shape[0] if quantity in {"stress", "strain"} else len(ids)
+    num_rows = len(tensor_dofs) if quantity in {"stress", "strain"} else len(ids)
     num_cols = len(selected_steps)
 
     # Pre-allocate the arrays for the formatted data
@@ -453,10 +495,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         elif quantity in {"p", "mps"}:
             quantity_magnitude[:, idx_zeroed] = vector_array_full[ids, 0]
         elif quantity in {"stress", "strain"}:
-            # NOTE: here vector array is just one-d array and that's why we need to reshape it
-            # h5 file is strcutured in a different way than the other quantities
-            vector_array = vector_array_full[ids, :]
-            vector_array = vector_array.reshape((reshaped_num_rows, 9))
+            # The tensor at each cell node, row-major
+            vector_array = vector_array_full[:, 0][tensor_dofs]
             quantity_11[:, idx_zeroed] = vector_array[:, 0]
             quantity_12[:, idx_zeroed] = vector_array[:, 1]
             quantity_22[:, idx_zeroed] = vector_array[:, 4]
@@ -494,7 +534,7 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         # Store output in npz file, with the node of each row and the time of each column
         times = np.asarray(time_ts)[selected_steps]
         if quantity in {"strain", "stress"}:
-            np.savez(output_path, component=formatted_data[i], times=times)
+            np.savez(output_path, component=formatted_data[i], times=times, layout=TENSOR_LAYOUT)
         elif quantity in {"v", "d"}:
             np.savez(output_path, component=formatted_data[i], ids=ids, times=times)
         else:
@@ -693,7 +733,7 @@ def create_xdmf_file(num_ts: int, time_between_files: float, start_t: float, n_e
         xdmf_file.write(lines)
 
 
-def create_checkpoint_xdmf_file(num_ts: int, time_between_files: float, start_t: float, n_elements: int,
+def create_checkpoint_xdmf_file(num_ts: int, time_between_files: float, start_t: float, n_cells: int,
                                 n_nodes: int, att_type: str, viz_type: str, output_folder: Path) -> None:
     """
     Create an XDMF file for a time series visualization.
@@ -703,7 +743,8 @@ def create_checkpoint_xdmf_file(num_ts: int, time_between_files: float, start_t:
         num_ts (int): Number of time steps.
         time_between_files (float): Time interval between files.
         start_t (float): Starting time.
-        n_elements (int): Number of elements.
+        n_cells (int): Number of cells the function is on: those of its dof map (``cells``), not the mesh's, which
+            for save_deg 2 is the refined mesh, with 8 cells for each.
         n_nodes (int): Number of nodes.
         att_type (str): Type of attribute - "Scalar", "Vector", or "Tensor".
         viz_type (str): Visualization type.
@@ -730,7 +771,7 @@ def create_checkpoint_xdmf_file(num_ts: int, time_between_files: float, start_t:
 
     # Create strings
     num_dof_per_cell = 4
-    num_tetrachedra = int(n_elements / 8)
+    num_tetrachedra = n_cells
     total_num_dof = num_tetrachedra * num_dof_per_cell * n_dim
     num_x_cell_dof = num_tetrachedra + 1
     total_num_dof_str = str(total_num_dof)

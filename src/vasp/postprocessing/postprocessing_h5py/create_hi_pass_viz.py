@@ -24,7 +24,7 @@ from vasp.postprocessing.postprocessing_common import read_parameters_from_file
 from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass_filter
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
     create_point_trace, create_xdmf_file, calculate_windowed_rms, get_eig, create_checkpoint_xdmf_file, \
-    cache_matches, matrix_times
+    cache_matches, matrix_times, dg1_node_dofs, TENSOR_LAYOUT
 
 
 def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_path: Path, time_between_files: float,
@@ -134,7 +134,6 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
 
         n_nodes_fsi = coord_array_fsi.shape[0]
         n_elements_fsi = topo_array_fsi.shape[0]
-        n_cells_fsi = int(n_elements_fsi / 8)
 
         # Get number of timesteps
         num_ts = components_data[0].shape[1]
@@ -220,7 +219,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
     # If amplitude is selected, calculate moving RMS amplitude for the results
     if amplitude:
         rms_magnitude = np.zeros((n_nodes_fsi, num_ts)) if quantity not in {"strain", "stress"} else \
-            np.zeros((int(n_cells_fsi * 4), num_ts))
+            np.zeros((components_data[0].shape[0], num_ts))
         components_data_amplitude = np.zeros_like(components_data)
         if not filter_type_single == "lowpass":
             # NOTE: Fixing the window size to 250 for now. It would be better to make this a parameter.
@@ -231,6 +230,18 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                         calculate_windowed_rms(component_data[idy, :], window_size)
         else:
             components_data_amplitude = np.array(components_data)
+
+    if quantity in {"strain", "stress"}:
+        # The rows of the matrices are the cell nodes of dg1_node_dofs: the dofs of each, to write the values back
+        assert dof_info is not None
+        tensor_dofs = dg1_node_dofs(dof_info, 9)
+        mps_dofs = dg1_node_dofs(dof_info_amplitude, 1)[:, 0] if dof_info_amplitude is not None else None
+
+        def tensor_values(rows: np.ndarray) -> np.ndarray:
+            """The dof vector of a tensor given at each cell node, shape (cell nodes, 9)."""
+            values = np.empty(tensor_dofs.size)
+            values[tensor_dofs.ravel()] = rows.ravel()
+            return values
 
     # 2. Loop through elements and load in the data
     for idx in tqdm(range(num_ts), desc="--- Saving data", unit=" timestep"):
@@ -254,7 +265,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                     dof_array = vector_data.create_dataset(f"{array_name}/{name}", data=data)
                     dof_array[:] = data
 
-            v_array = np.zeros((int(n_cells_fsi * 4), 9))
+            v_array = np.zeros((len(tensor_dofs), 9))
             v_array[:, 0] = components_data[0][:, idx]  # 11
             v_array[:, 1] = components_data[1][:, idx]  # 12
             v_array[:, 2] = components_data[5][:, idx]  # 31
@@ -264,9 +275,9 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
             v_array[:, 6] = components_data[5][:, idx]  # 31
             v_array[:, 7] = components_data[3][:, idx]  # 23
             v_array[:, 8] = components_data[4][:, idx]  # 33
-            # flatten the array because strain is saved with `write_checkpoint` as one-dimensional array
-            v_array_flat = vector_data.create_dataset(f"{array_name}/vector", (int(n_cells_fsi * 4 * 9), 1))
-            v_array_flat[:, 0] = v_array.flatten()
+            # Back to the dofs of the input, whose dof map is written with it
+            v_array_flat = vector_data.create_dataset(f"{array_name}/vector", (tensor_dofs.size, 1))
+            v_array_flat[:, 0] = tensor_values(v_array)
             att_type = "Tensor"
 
             if amplitude:
@@ -278,7 +289,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                         dof_array = vector_data_amplitude.create_dataset(f"{array_name}/{name}", data=data)
                         dof_array[:] = data
 
-                v_array_amplitude = np.zeros((int(n_cells_fsi * 4), 9))
+                v_array_amplitude = np.zeros((len(tensor_dofs), 9))
                 v_array_amplitude[:, 0] = components_data_amplitude[0][:, idx]  # 11
                 v_array_amplitude[:, 1] = components_data_amplitude[1][:, idx]  # 12
                 v_array_amplitude[:, 2] = components_data_amplitude[5][:, idx]  # 31
@@ -288,14 +299,14 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                 v_array_amplitude[:, 6] = components_data_amplitude[5][:, idx]  # 31
                 v_array_amplitude[:, 7] = components_data_amplitude[3][:, idx]  # 23
                 v_array_amplitude[:, 8] = components_data_amplitude[4][:, idx]  # 33
-                # flatten the array because strain is saved with `write_checkpoint` as one-dimensional array
+                # Back to the dofs of the input, whose dof map is written with it
                 v_array_flat_amplitude = vector_data_amplitude.create_dataset(f"{array_name}/vector",
-                                                                              (int(n_cells_fsi * 4 * 9), 1))
-                v_array_flat_amplitude[:, 0] = v_array_amplitude.flatten()
+                                                                              (tensor_dofs.size, 1))
+                v_array_flat_amplitude[:, 0] = tensor_values(v_array_amplitude)
                 att_type = "Tensor"
 
                 # logging.info(f"--- Calculating eigenvalues for timestep #{idx}...")
-                for iel in range(int(n_cells_fsi * 4)):
+                for iel in range(len(tensor_dofs)):
                     # Create the strain tensor
                     strain_tensor = np.array([
                         [components_data_amplitude[0][iel, idx], components_data_amplitude[1][iel, idx],
@@ -323,9 +334,12 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                     for name, data in dof_info_amplitude.items():
                         dof_array = vector_data_mps.create_dataset(f"{array_name}/{name}", data=data)
                         dof_array[:] = data
-                v_array_mps = vector_data_mps.create_dataset(f"{array_name}/vector",
-                                                             (int(n_cells_fsi * 4), 1))
-                v_array_mps[:, 0] = rms_magnitude[:, idx]
+                # The rows are the tensor's cell nodes: to the dofs of MaxPrincipalStrain's dof map
+                assert mps_dofs is not None
+                mps_values = np.empty(len(mps_dofs))
+                mps_values[mps_dofs] = rms_magnitude[:, idx]
+                v_array_mps = vector_data_mps.create_dataset(f"{array_name}/vector", (len(mps_dofs), 1))
+                v_array_mps[:, 0] = mps_values
 
         else:
             v_array = vector_data.create_dataset(array_name, (n_nodes_fsi, 3))
@@ -352,7 +366,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
     elif quantity in {"strain", "stress"}:
         assert dof_info is not None
         n_nodes = dof_info["mesh/geometry"].shape[0]
-        create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, n_elements_fsi,
+        create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, len(dof_info["cells"]),
                                     n_nodes, att_type, viz_type, output_folder)
     else:
         NotImplementedError(f"Quantity {quantity} not implemented.")
@@ -365,7 +379,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
         elif quantity in {"strain", "stress"}:
             assert dof_info is not None
             n_nodes = dof_info["mesh/geometry"].shape[0]
-            create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, n_elements_fsi,
+            create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, len(dof_info["cells"]),
                                         n_nodes, att_type, viz_type_amplitude, output_folder)
         else:
             NotImplementedError(f"Quantity {quantity} not implemented.")
@@ -424,7 +438,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
             n_nodes = dof_info["mesh/geometry"].shape[0]
             att_type = "Scalar"
             # NOTE: this is for max-principal strain
-            create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, n_elements_fsi,
+            create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, len(dof_info["cells"]),
                                         n_nodes, att_type, viz_type_magnitude, output_folder)
 
 
@@ -602,7 +616,8 @@ def main():
     logging.info("--- Preparing data...")
     dof_info = None
     dof_info_amplitude = None
-    cache_valid = cache_matches(formatted_data_path, times) and \
+    layout = TENSOR_LAYOUT if quantity in ["strain", "stress"] else None
+    cache_valid = cache_matches(formatted_data_path, times, layout=layout) and \
         (quantity not in ["strain", "stress"] or (dof_info_path.exists() and dof_info_amplitude_path.exists()))
     if cache_valid:
         logging.info(f"--- Formatted data already exists at: {formatted_data_path}\n")
