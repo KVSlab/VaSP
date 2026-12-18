@@ -8,6 +8,11 @@ on:
       - master
   pull_request:
 
+# A new push to a branch or pull request cancels its runs still going
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test-fenicsx:
     name: Test the FEniCSx tools
@@ -29,10 +34,11 @@ jobs:
             python3 -m pip install --no-binary=h5py --no-build-isolation h5py
 
       - name: Install VaSP and the FEniCSx dependencies
-        # The fenicsx extra of pyproject.toml, read from it; scifem compiles against dolfinx. VaSP's own
-        # dependencies (VaMPy) are legacy-only, hence --no-deps.
+        # The fenicsx extra of pyproject.toml, read from it, at the versions of constraints-fenicsx.txt, which are
+        # known to work with the image's dolfinx; scifem compiles against dolfinx. VaSP's own dependencies (VaMPy)
+        # are legacy-only, hence --no-deps.
         run: |
-          python3 -m pip install --no-build-isolation $(python3 -c "import tomllib; \
+          python3 -m pip install --no-build-isolation -c .github/constraints-fenicsx.txt $(python3 -c "import tomllib; \
             print(' '.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['fenicsx']))")
           python3 -m pip install --no-deps --editable .
           python3 -m pip install pytest
