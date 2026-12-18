@@ -131,6 +131,27 @@ def test_interface_and_point_list(sine_run, output):
                                                  for k in range(NUM_STEPS)], rtol=1e-12, atol=1e-15)
 
 
+def test_samples_do_not_depend_on_the_partition(sine_run, output, permute_points):
+    """A seed draws the same points of a mesh written on another number of ranks, with its points in another
+    order."""
+    source = sine_run / "fsi.vtkhdf"
+    output.mkdir(parents=True)
+    permuted = output / "permuted.vtkhdf"
+    perm = permute_points(source, permuted)
+    # The domains share the mesh's points: renumber their connectivity too, from the source's (the same if
+    # permute_points already does)
+    with h5py.File(source, "r") as f:
+        connectivity = f["VTKHDF/mesh_domains/Connectivity"][:]
+    with h5py.File(permuted, "r+") as f:
+        f["VTKHDF/mesh_domains/Connectivity"][:] = np.argsort(perm)[connectivity]
+    with VTKHDFFile(source) as f, VTKHDFFile(permuted) as g:
+        assert not np.array_equal(f.points(), g.points())
+    for points_set in ("fluid", "solid", "interface"):
+        chosen = [vs.choose_samples(vs.candidate_points(path, points_set, "domain", None, [1], [2]), "RandomPoint",
+                                    30, 0) for path in (source, permuted)]
+        np.testing.assert_array_equal(*chosen)
+
+
 def test_restarted_run_reads_as_one(sine_run, output, permute_points):
     """A run restarted on another number of ranks, as two files with the points in other orders, gives the
     matrix of its parts."""

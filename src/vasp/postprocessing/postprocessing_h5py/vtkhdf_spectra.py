@@ -112,13 +112,17 @@ def candidate_points(path: str | Path, points_set: str, sampling_region: str, fs
 
 def choose_samples(candidates: npt.NDArray[np.float64], sampling_method: str, n_samples: int, seed: int,
                    points: Sequence[float] | None = None) -> npt.NDArray[np.float64]:
-    """``n_samples`` of the ``candidates`` drawn without replacement (RandomPoint), or the candidate nearest each
+    """``n_samples`` of the ``candidates`` drawn without replacement (RandomPoint; the same for any order of the
+    candidates), or the candidate nearest each
     of ``points`` (PointList, x y z of each point)."""
     if len(candidates) == 0:
         raise ValueError("No points in the sampling region")
     if sampling_method == "RandomPoint":
         if n_samples > len(candidates):
             logging.warning(f"Only {len(candidates)} points in the region, fewer than --n-samples {n_samples}")
+        # Draw from the candidates sorted by coordinates, not in the order of the file, which depends on the
+        # partition of the run that wrote it, so that a seed picks the same points of a mesh on any number of ranks
+        candidates = candidates[np.lexsort(candidates.T[::-1])]
         chosen = np.random.default_rng(seed).choice(len(candidates), min(n_samples, len(candidates)), replace=False)
         return candidates[np.sort(chosen)]
     if sampling_method == "PointList":

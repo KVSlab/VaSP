@@ -256,7 +256,7 @@ only those rows of each step, so it needs no cache. The selected steps must be e
 | `--sampling-region` | `sphere` | `sphere` or `box` (both need `--fsi-region`), or `domain` (the sampling domain ids) |
 | `--fsi-region` | | sphere: `x y z r`; box: `x_min x_max y_min y_max z_min z_max` |
 | `--sampling-method` | `RandomPoint` | `RandomPoint`, or `PointList`: the sampled point nearest each of `--points x y z ...` |
-| `--n-samples`, `--seed` | 1000, 0 | number of random points (without replacement) and the seed that draws them |
+| `--n-samples`, `--seed` | 1000, 0 | number of random points (without replacement) and the seed that draws them; a seed draws the same points of a mesh whatever number of ranks wrote it |
 | `--lowcut`, `--ylim`, `--overlap-frac`, `--window`, `--num-windows-per-sec`, `--min-color`, `--max-color` | | as for the legacy tools |
 
 On the 200k aneurysm run (240,705 nodes, 101 steps, 1.4 GB), with the file not in the page cache, a velocity
