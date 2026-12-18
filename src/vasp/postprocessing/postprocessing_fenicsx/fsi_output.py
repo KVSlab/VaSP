@@ -13,6 +13,7 @@ import numpy as np
 import numpy.typing as npt
 import scifem.mesh
 from mpi4py import MPI
+from scipy.spatial import cKDTree
 
 from vasp.postprocessing.vtkhdf import Step, VTKHDFFile, match_points, select_steps, time_series
 
@@ -68,16 +69,34 @@ class FSIOutput:
         u.x.array[:] = self.files[step.file].read_point_data(name, step.index, rows).ravel()
 
     def read_cells(self, name: str, step: Step, u: dolfinx.fem.Function) -> None:
-        """Read cell data ``name`` at ``step`` into ``u``, a DG0 function on the run's mesh."""
+        """Read cell data ``name`` at ``step`` into ``u``, a DG0 function on the run's mesh. Collective on the
+        first read of each file, which raises on every rank if a cell of the mesh is not in the file."""
         if step.file not in self._cell_rows:
-            # Cells are matched by the mean of their nodes, which the file and the mesh share
-            f, tdim = self.files[step.file], self.mesh.topology.dim
-            offsets, connectivity, _ = f.cells()
-            file_means = (np.add.reduceat(f.points()[connectivity], offsets[:-1] - offsets[0], axis=0)
-                          / np.diff(offsets)[:, None])
+            # Cells are matched by the mean of their nodes, which the file and the mesh share. Each rank reads all
+            # the file's points and cells, which limits this to meshes whose cells fit in each rank's memory
+            # (about 40 bytes per cell and 24 per point, once per file), but matches them in chunks against a
+            # tree of its own cells only
+            f, tdim, comm = self.files[step.file], self.mesh.topology.dim, self.mesh.comm
             num_cells = self.mesh.topology.index_map(tdim).size_local + self.mesh.topology.index_map(tdim).num_ghosts
-            means = self.mesh.geometry.x[self.mesh.geometry.dofmap[:num_cells]].mean(axis=1)
-            self._cell_rows[step.file] = match_points(means, file_means)
+            tree = cKDTree(self.mesh.geometry.x[self.mesh.geometry.dofmap[:num_cells]].mean(axis=1))
+            points = f.points()
+            offsets, connectivity, _ = f.cells()
+            offsets = offsets - offsets[0]
+            tol = 1e-8 * np.linalg.norm(points.max(axis=0) - points.min(axis=0))
+            rows = np.full(num_cells, -1, dtype=np.int64)
+            chunk = 2**18
+            for start in range(0, len(offsets) - 1, chunk):
+                o = offsets[start:start + chunk + 1]
+                means = (np.add.reduceat(points[connectivity[o[0]:o[-1]]], o[:-1] - o[0], axis=0)
+                         / np.diff(o)[:, None])
+                distance, cell = tree.query(means, distance_upper_bound=tol)
+                found = np.isfinite(distance)
+                rows[cell[found]] = start + np.flatnonzero(found)
+            missing = comm.allreduce(int(np.count_nonzero(rows < 0)))
+            if missing:
+                raise ValueError(f"{missing} cells have no match within {tol:.3g} in {f.path}: are the files from "
+                                 "the same mesh?")
+            self._cell_rows[step.file] = rows
         dofs = u.function_space.dofmap.list[:len(self._cell_rows[step.file]), 0]
         bs = u.function_space.dofmap.bs
         values = self.files[step.file].read_cell_data(name, step.index, self._cell_rows[step.file])
