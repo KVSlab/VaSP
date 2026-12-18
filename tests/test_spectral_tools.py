@@ -437,10 +437,21 @@ def stress_shape(t: float) -> float:
     return 2 + np.sin(2 * np.pi * FREQUENCY["d"] * t)
 
 
-def write_stress_strain(folder: Path, num_steps: int) -> None:
+def write_stress_strain(folder: Path, num_steps: int, reorder_dofs: bool = False) -> None:
     """StressStrain/ as vasp-compute-stress writes it: DG1 tensors and scalars, here TENSOR and 1 times
-    stress_shape(t), uniform in space."""
+    stress_shape(t), uniform in space, numbered as vasp-compute-stress numbers them (``reorder_dofs_serial = False``,
+    which groups a cell's dofs by component) unless ``reorder_dofs``. The global setting is restored afterwards, so
+    that it doesn't depend on what other modules imported before set it to."""
     dolfin = pytest.importorskip("dolfin")
+    previous = dolfin.parameters["reorder_dofs_serial"]
+    dolfin.parameters["reorder_dofs_serial"] = reorder_dofs
+    try:
+        _write_stress_strain(dolfin, folder, num_steps)
+    finally:
+        dolfin.parameters["reorder_dofs_serial"] = previous
+
+
+def _write_stress_strain(dolfin, folder: Path, num_steps: int) -> None:
     mesh = dolfin.Mesh()
     with dolfin.HDF5File(dolfin.MPI.comm_world, str(folder / "Mesh" / "mesh.h5"), "r") as f:
         f.read(mesh, "mesh", False)
@@ -461,11 +472,13 @@ def write_stress_strain(folder: Path, num_steps: int) -> None:
                 xdmf.write_checkpoint(function, name, expression.t, dolfin.XDMFFile.Encoding.HDF5, append=k > 0)
 
 
+@pytest.mark.parametrize("reorder_dofs", [False, True])
 @pytest.mark.parametrize("quantity", ["stress", "strain", "mps"])
-def test_stress_strain_matrix_holds_every_step(legacy_run, tmp_path, quantity):
+def test_stress_strain_matrix_holds_every_step(legacy_run, tmp_path, quantity, reorder_dofs):
     """The matrices vasp-create-hi-pass-viz makes of vasp-compute-stress's output hold the components of each DG1
-    node at every step of the window, the file's last step included."""
-    write_stress_strain(legacy_run, NUM_STRESS_STEPS)
+    node at every step of the window, the file's last step included, whichever way dolfin numbered the dofs (a
+    reshape of the vector into rows of 9 mixed the components of vasp-compute-stress's output)."""
+    write_stress_strain(legacy_run, NUM_STRESS_STEPS, reorder_dofs)
     folder = legacy_run / "StressStrain"
     _, dof_info, dof_info_amplitude = create_transformed_matrix(folder, tmp_path, legacy_run / "Mesh" / "mesh.h5",
                                                                 "case", 0.0, 1.0, quantity, 1, 2)
@@ -500,3 +513,71 @@ def test_tools_with_a_point_list(legacy_run, monkeypatch, main):
     else:
         assert len(list((legacy_run / "Spectrograms").glob(f"v_all_{glob.escape(case)}_*_spectrogram.csv"))) == 1
         assert (legacy_run / "Spectrograms" / f"v_all_sound_{case}.wav").exists()
+
+
+def test_hi_pass_viz_of_stress_writes_each_component_back(legacy_run, monkeypatch):
+    """vasp-create-hi-pass-viz -q stress --amplitude on vasp-compute-stress's output: read back with dolfin, the
+    filtered stress is TENSOR (made symmetric from its 11, 12, 22, 23, 33 and 31 components, which the tool keeps)
+    times the filtered signal at every node, and the maximum principal amplitude is the largest eigenvalue of the
+    amplitude tensor at every node."""
+    pytest.importorskip("configargparse")
+    dolfin = pytest.importorskip("dolfin")
+    from vasp.postprocessing.postprocessing_h5py import create_hi_pass_viz
+    from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import get_eig
+
+    num_steps = 120
+    (t11, t12, t13), (_, t22, t23), (t31, _, t33) = TENSOR
+    symmetric = np.array([[t11, t12, t31], [t12, t22, t23], [t31, t23, t33]])
+    write_stress_strain(legacy_run, num_steps)
+    (legacy_run / "Visualization_separate_domain").mkdir()
+    (legacy_run / "Visualization_separate_domain" / "d.h5").touch()
+    # The stress is on the whole mesh here, which stands in for the solid mesh vasp-separate-mesh writes
+    shutil.copy(legacy_run / "Mesh" / "mesh.h5", legacy_run / "Mesh" / "mesh_solid.h5")
+    monkeypatch.setattr(sys, "argv", ["vasp-create-hi-pass-viz", "--folder", str(legacy_run), "--start-time", "0",
+                                      "--end-time", str(num_steps * DT), "-q", "stress", "--bands", "100", "200",
+                                      "--amplitude"])
+    create_hi_pass_viz.main()
+
+    mesh = dolfin.Mesh()
+    with dolfin.HDF5File(dolfin.MPI.comm_world, str(legacy_run / "Mesh" / "mesh.h5"), "r") as f:
+        f.read(mesh, "mesh", False)
+    folder = legacy_run / "Visualization_hi_pass"
+    stress = dolfin.Function(dolfin.TensorFunctionSpace(mesh, "DG", 1))
+    amplitude = dolfin.Function(stress.function_space())
+    mps = dolfin.Function(dolfin.FunctionSpace(mesh, "DG", 1))
+    for k in (50, 70):  # away from the ends, where the filter starts up
+        with dolfin.XDMFFile(dolfin.MPI.comm_world, str(folder / "TrueStress_100_to_200.xdmf")) as xdmf:
+            xdmf.read_checkpoint(stress, "TrueStress_100_to_200", k)
+        values = _tensor_at_nodes(stress)
+        # The 150 Hz part of stress_shape passes the band; its constant part doesn't
+        scale = values[:, 0, 0] / symmetric[0, 0]
+        # The tool writes single precision
+        np.testing.assert_allclose(values, scale[:, None, None] * symmetric, rtol=1e-6,
+                                   atol=1e-6 * np.abs(values).max())
+        assert np.abs(scale).max() > 0.1
+
+        with dolfin.XDMFFile(dolfin.MPI.comm_world, str(folder / "TrueStress_100_to_200_amplitude.xdmf")) as xdmf:
+            xdmf.read_checkpoint(amplitude, "TrueStress_100_to_200_amplitude", k)
+        with dolfin.XDMFFile(dolfin.MPI.comm_world,
+                             str(folder / "TrueStress_100_to_200_max_principal_amplitude.xdmf")) as xdmf:
+            xdmf.read_checkpoint(mps, "TrueStress_100_to_200_max_principal_amplitude", k)
+        amplitudes = _tensor_at_nodes(amplitude)
+        np.testing.assert_allclose(amplitudes, np.transpose(amplitudes, (0, 2, 1)))
+        assert np.abs(amplitudes).max() > 0.1
+        expected = np.array([get_eig(t) for t in amplitudes])
+        np.testing.assert_allclose(_scalar_at_nodes(mps), expected, rtol=1e-6)
+
+
+def _tensor_at_nodes(u) -> np.ndarray:
+    """The values of a DG1 tensor function at each cell node, shape (cell nodes, 3, 3)."""
+    dofmap, values = u.function_space().dofmap(), u.vector().get_local()
+    mesh = u.function_space().mesh()
+    cells = np.array([dofmap.cell_dofs(c) for c in range(mesh.num_cells())])  # component by component
+    return values[cells].reshape(len(cells), 9, -1).transpose(0, 2, 1).reshape(-1, 3, 3)
+
+
+def _scalar_at_nodes(u) -> np.ndarray:
+    """The values of a DG1 scalar function at each cell node, in the order of _tensor_at_nodes."""
+    dofmap, values = u.function_space().dofmap(), u.vector().get_local()
+    mesh = u.function_space().mesh()
+    return values[np.array([dofmap.cell_dofs(c) for c in range(mesh.num_cells())])].ravel()
