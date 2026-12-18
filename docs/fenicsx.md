@@ -287,7 +287,11 @@ With `--amplitude` the file also holds the moving root-mean-square of the filter
 or the moving RMS would be that of the whole series) (`<field>_amplitude`, per component), and its magnitude (vectors) or largest eigenvalue (tensors, as in
 Yamamoto et al. 2025): `<field>_amplitude_magnitude`, `MaxPrincipalStrain_amplitude` or
 `MaxPrincipalStress_amplitude`. The percentiles of that over the nodes at each step go to
-`<field>_<band>_amplitude.csv`; Bruneau et al. plot the 99th.
+`<field>_<band>_amplitude.csv`, in the columns of the legacy tool: the time; the 95th, 5th, 100th, 0th, 50th,
+90th, 10th, 97.5th, 2.5th, 99th and 1st percentiles; and the node of largest amplitude, as its row in the run's
+first file (for `strain` and `stress`, the cell's row in the stress tool's output). Three columns follow that the
+legacy tool did not write: the position of that node (cell midpoint). Bruneau et al. plot the 99th percentile,
+column 10, as the legacy composite spectrogram does.
 
 With `--points x y z [x y z ...]`, the tool also writes the time series at the node of the domain nearest each
 point. `<field>_points.csv` lists the points, the nodes found and their distance. For each band,

@@ -97,10 +97,18 @@ def test_high_pass_keeps_the_fast_tone(tone_run, shared_tmp_path):
     exact_magnitude = exact * np.linalg.norm(DIRECTION)
     np.testing.assert_allclose(magnitude[MIDDLE, :, 0],
                                np.broadcast_to(exact_magnitude, magnitude[MIDDLE, :, 0].shape), rtol=1e-2)
-    csv = np.loadtxt(written[0].with_name("velocity_25_to_inf_amplitude.csv"), delimiter=",", skiprows=1)
+    # The columns of the legacy tool, whose composite spectrogram plots column 10, then the node's position
+    csv = np.genfromtxt(written[0].with_name("velocity_25_to_inf_amplitude.csv"), delimiter=",")
+    assert csv.shape == (NUM_STEPS, 16)
     np.testing.assert_allclose(csv[:, 0], times)
-    np.testing.assert_allclose(csv[:, -1], magnitude[:, :, 0].max(axis=1))  # p100
-    np.testing.assert_allclose(csv[:, 6], np.median(magnitude[:, :, 0], axis=1))  # p50
+    np.testing.assert_allclose(csv[:, 3], magnitude[:, :, 0].max(axis=1))  # maximum
+    np.testing.assert_allclose(csv[:, 5], np.median(magnitude[:, :, 0], axis=1))  # median
+    np.testing.assert_allclose(csv[:, 10], np.percentile(magnitude[:, :, 0], 99, axis=1))
+    # The node of largest amplitude, by its row in the run's file and its position
+    with VTKHDFFile(tone_run / "fsi.vtkhdf") as run:
+        np.testing.assert_array_equal(run.points()[csv[:, 12].astype(int)], csv[:, 13:16])
+    largest = [np.flatnonzero(np.all(x == c, axis=1))[0] for c in csv[:, 13:16]]
+    np.testing.assert_array_equal(magnitude[np.arange(NUM_STEPS), largest, 0], csv[:, 3])
 
 
 def test_point_traces(tone_run, shared_tmp_path):
@@ -210,6 +218,10 @@ def test_strain_and_stress(tone_run, shared_tmp_path):
         np.testing.assert_allclose(node[4:7], x_in[cell], rtol=1e-12)
         trace = np.loadtxt(path.parent / "GreenLagrangeStrain_25_to_inf_point_0.csv", delimiter=",", skiprows=1)
         np.testing.assert_allclose(trace[:, 1:10], strain[:, cell], rtol=1e-12, atol=1e-20)
+        # The cell of largest amplitude, by its row in the stress tool's output and its midpoint
+        csv = np.genfromtxt(path.parent / "GreenLagrangeStrain_25_to_inf_amplitude.csv", delimiter=",")
+        np.testing.assert_allclose(x_in[csv[:, 12].astype(int)], csv[:, 13:16], rtol=1e-12)
+        np.testing.assert_allclose(csv[:, 3], principal[:, :, 0].max(axis=1), rtol=1e-12)
 
 
 def test_errors(tone_run, shared_tmp_path):

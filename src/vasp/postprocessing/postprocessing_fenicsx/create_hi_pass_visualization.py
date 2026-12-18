@@ -36,7 +36,15 @@ from vasp.postprocessing.temporal_filter import (Band, design_filter, filter_ser
                                                  sampling_frequency)
 
 OUTPUT_FOLDER = "hi_pass"
-PERCENTILES = [0, 1, 2.5, 5, 10, 50, 90, 95, 97.5, 99, 100]
+# The columns of the amplitude CSV after the time, as the legacy tool wrote them (the composite spectrogram of the
+# legacy tools plots column 10, the 99th percentile), then the input row and position of the node of largest
+# amplitude
+PERCENTILES = [95, 5, 100, 0, 50, 90, 10, 97.5, 2.5, 99, 1]
+AMPLITUDE_HEADER = ("time (s), 95th percentile amplitude, 5th percentile amplitude, maximum amplitude, "
+                    "minimum amplitude, average amplitude, 90th percentile amplitude, 10th percentile amplitude, "
+                    "97.5th percentile amplitude, 2.5th percentile amplitude, 99th percentile amplitude, "
+                    "1st percentile amplitude, ID of node with max amplitude, x of node with max amplitude, "
+                    "y of node with max amplitude, z of node with max amplitude")
 COMPONENTS = {1: [""], 3: ["_x", "_y", "_z"], 9: [f"_{a}{b}" for a in "xyz" for b in "xyz"]}
 
 
@@ -84,6 +92,20 @@ def _magnitude(quantity: Quantity, rms: npt.NDArray[np.float64]) -> tuple[str, n
     # The largest eigenvalue of the tensor of component amplitudes, as the legacy tool and Yamamoto et al. (2025)
     tensors = per_node.reshape(per_node.shape[:2] + (3, 3))
     return f"{quantity.principal}_amplitude", np.linalg.eigvalsh(tensors)[..., -1]
+
+
+def _dof_input_rows(space: dolfinx.fem.FunctionSpace, nodes: npt.NDArray[np.int32] | None,
+                    parent: dolfinx.mesh.Mesh) -> npt.NDArray[np.int64]:
+    """The row in the input file of each owned dof (block) of a geometry space of ``parent`` or a submesh of it
+    with parent nodes ``nodes`` (the point), or of DG0 on ``parent`` (the cell)."""
+    num_owned = space.dofmap.index_map.size_local
+    if space.ufl_element().embedded_superdegree > 0:
+        rows = np.asarray(parent.geometry.input_global_indices, dtype=np.int64)
+        return (rows if nodes is None else rows[nodes])[:num_owned]
+    cells = np.arange(num_owned, dtype=np.int32)
+    rows = np.empty(num_owned, dtype=np.int64)
+    rows[space.dofmap.list[cells, 0]] = np.asarray(space.mesh.topology.original_cell_index)[cells]
+    return rows
 
 
 def _dof_positions(space: dolfinx.fem.FunctionSpace) -> npt.NDArray[np.floating]:
@@ -161,12 +183,14 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
     chained if ``multiband``, with the filtered field at the selected steps. With ``amplitude``, the file also
     holds its moving RMS over ``window`` steps (default 250, and 50 for strain and stress, as in the legacy tool;
     it must be shorter than the selected steps) and the magnitude of that, whose percentiles over the nodes at
-    each step go to ``<field>_<band>_amplitude.csv``. ``domain`` (fluid, solid or all) is the part of the mesh of
-    ``d``, ``v`` and ``p`` (default: solid for d, fluid for v and p; refused for strain and stress). ``strain``
-    and ``stress`` are read from ``stress_strain`` (default ``<output>/stress_strain.vtkhdf``). ``points``
-    (x y z of each, flat or (n, 3)) adds ``<field>_points.csv`` with the node of the domain nearest each point,
-    and ``<field>_<band>_point_<i>.csv`` with the raw and filtered series there (and the amplitude). Returns the
-    paths of the VTKHDF files.
+    each step go to ``<field>_<band>_amplitude.csv``, in the columns of the legacy tool (see
+    ``AMPLITUDE_HEADER``): the time, the percentiles, and the row in the input file of the node (cell) of largest
+    amplitude, followed by its position. ``domain`` (fluid, solid or all) is the part of the mesh of ``d``, ``v``
+    and ``p`` (default: solid for d, fluid for v and p; refused for strain and stress). ``strain`` and ``stress``
+    are read from ``stress_strain`` (default ``<output>/stress_strain.vtkhdf``). ``points`` (x y z of each, flat
+    or (n, 3)) adds ``<field>_points.csv`` with the node of the domain nearest each point, and
+    ``<field>_<band>_point_<i>.csv`` with the raw and filtered series there (and the amplitude). Returns the paths
+    of the VTKHDF files.
     """
     def log(message: str) -> None:
         if verbose and comm.rank == 0:
@@ -238,6 +262,12 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
         traces.write_nodes(folder / f"{q.field}_points.csv")
         raw = traces.gather(data, q.value_size)  # before the last filter overwrites it
     num_owned = space.dofmap.index_map.size_local
+    # The input row and position of every node, on rank 0, to say where the amplitude is largest
+    where = np.empty((0, 4))
+    if amplitude:
+        gathered = comm.gather(np.column_stack([_dof_input_rows(space, nodes, run.mesh), _dof_positions(space)]),
+                               root=0)
+        where = np.concatenate(gathered) if gathered is not None else where
     written = []
     for group, sos in zip(groups, filters):
         tic = time.perf_counter()
@@ -266,11 +296,10 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
             if amplitude:
                 owned = comm.gather(magnitude[k, :num_owned], root=0)
                 if owned is not None:  # rank 0
-                    csv_rows.append([t, *np.percentile(np.concatenate(owned), PERCENTILES)])
+                    values = np.concatenate(owned)
+                    csv_rows.append([t, *np.percentile(values, PERCENTILES), *where[np.argmax(values)]])
         if amplitude and comm.rank == 0:
-            header = "time," + ",".join(f"p{p:g}" for p in PERCENTILES)
-            np.savetxt(folder / f"{stem}_amplitude.csv", np.array(csv_rows), delimiter=",", header=header,
-                       comments="")
+            np.savetxt(folder / f"{stem}_amplitude.csv", np.array(csv_rows), delimiter=",", header=AMPLITUDE_HEADER)
         if traces is not None:
             filtered_traces = traces.gather(filtered, q.value_size)
             amplitude_traces = traces.gather(magnitude, 1) if amplitude else None
