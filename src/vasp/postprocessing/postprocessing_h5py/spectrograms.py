@@ -285,6 +285,8 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
                                                          replace=False)
     elif sampling_method == "PointList":
         idx_sampled = np.array(point_ids)
+        if np.any(idx_sampled < 0) or np.any(idx_sampled >= len(coords)):
+            raise ValueError(f"PointList samples the nodes --point-ids, from 0 to {len(coords) - 1}: got {point_ids}")
         case_name = f"{case_name}_{sampling_method}_{point_ids}"
         logging.info(f"--- Single Point spectrogram for point: {point_ids}")
     elif sampling_method == "Spatial":

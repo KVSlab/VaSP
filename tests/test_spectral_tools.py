@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 """Tests of the legacy spectral tools (``postprocessing_h5py``) on a synthetic turtleFSI run folder: the cylinder
 mesh with sine waves of known frequency as velocity, displacement and pressure."""
+import glob
 import json
 import shutil
 import sys
@@ -392,6 +393,9 @@ def test_point_list_has_a_cache_of_its_own(legacy_run, tmp_path):
     points_cache = legacy_run / "npz_0.0s_to_0.1s_stride_1_save_deg_1_points" / "v_x.npz"
     np.testing.assert_array_equal(np.load(points_cache)["ids"], sorted(points))
     np.testing.assert_array_equal(np.load(region_cache)["ids"], region_ids)
+    # The default --point-ids is no node
+    with pytest.raises(ValueError, match="--point-ids"):
+        _sample(legacy_run, sampling_method="PointList", point_ids=[-1000000])
 
 
 TENSOR = np.array([[11.0, 12.0, 13.0], [21.0, 22.0, 23.0], [31.0, 32.0, 33.0]])
@@ -449,3 +453,19 @@ def test_stress_strain_matrix_holds_every_step(legacy_run, tmp_path, quantity):
             assert data["component"].shape == (4 * num_cells, NUM_STRESS_STEPS)
             np.testing.assert_allclose(data["component"], value * stress_shape(times) * np.ones((4 * num_cells, 1)),
                                        rtol=1e-12)
+
+
+@pytest.mark.parametrize("main", [create_spectrum.main, create_spectrograms_chromagrams.main])
+def test_tools_with_a_point_list(legacy_run, monkeypatch, main):
+    """--sampling-method PointList samples the --point-ids nodes; vasp-create-spectrograms-chromagrams also sonifies
+    them."""
+    fluid_ids, _, _ = get_domain_ids(legacy_run / "Mesh" / "mesh.h5", 1, 2)
+    points = [str(i) for i in fluid_ids[:3]]
+    _run_tool(monkeypatch, main, legacy_run, "-q", "v", "--sampling-method", "PointList", "--point-ids", *points)
+    case = f"{legacy_run.parent.name}_PointList_[{', '.join(points)}]"
+    if main is create_spectrum.main:
+        assert peak_frequency(legacy_run / "Spectrograms" / f"v_all_psd_no_filter_{case}.csv") == \
+            pytest.approx(FREQUENCY["v"], abs=0.1)
+    else:
+        assert len(list((legacy_run / "Spectrograms").glob(f"v_all_{glob.escape(case)}_*_spectrogram.csv"))) == 1
+        assert (legacy_run / "Spectrograms" / f"v_all_sound_{case}.wav").exists()
