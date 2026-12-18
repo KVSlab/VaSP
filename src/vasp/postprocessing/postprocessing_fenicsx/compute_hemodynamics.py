@@ -63,6 +63,15 @@ def facet_integration_entities(
     return np.column_stack([cell, local])
 
 
+def _cpp_topology(topology):
+    """The C++ topology of a topology, given as the Python wrapper or as the C++ object.
+
+    dolfinx 0.11 has no ``__eq__`` on the Python ``Topology`` wrapper, so two wrappers of one
+    topology compare unequal there; comparing the C++ objects works on every version.
+    """
+    return getattr(topology, "_cpp_object", topology)
+
+
 class InterpolateDG:
     """Interpolate an expression on a mesh into a space on a facet submesh of it.
 
@@ -77,19 +86,16 @@ class InterpolateDG:
         entity_map: dolfinx.mesh.EntityMap,
         cells: npt.NDArray[np.int32] | None = None,
     ):
-        self.V_sub = V_sub
-        self.entity_map = entity_map
-
-        assert V_sub.mesh.topology == entity_map.sub_topology
+        assert _cpp_topology(V_sub.mesh.topology) == _cpp_topology(entity_map.sub_topology)
         parent_facets = submesh_to_parent(entity_map)
         sub_facets = np.arange(len(parent_facets), dtype=np.int32)
         domains = ufl.domain.extract_domains(expr)
         assert len(domains) == 1, "Expression must be defined on a single domain"
         domain = domains[0].ufl_cargo()  # type: ignore[attr-defined]
 
-        assert domain.topology == entity_map.topology._cpp_object
+        assert _cpp_topology(domain.topology) == _cpp_topology(entity_map.topology)
         interpolation_entities = facet_integration_entities(
-            dolfinx.mesh.Topology(domain.topology), parent_facets, cells
+            dolfinx.mesh.Topology(_cpp_topology(domain.topology)), parent_facets, cells
         )
         self._interpolator = SurfaceSubmeshInterpolation(
             expr, V_sub, sub_facets, interpolation_entities

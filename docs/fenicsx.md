@@ -58,12 +58,21 @@ wrote it.
 (`io4dolfinx.write_meshtags`), and at each written step the point data `displacement`, `velocity` and `pressure`
 (`io4dolfinx.write_point_data`), all at the geometry nodes. The step times and mesh degree come from this file.
 
+The mesh is the reference configuration, and `displacement` is the total displacement from it, not the increment of
+a step. The tools that need the deformed geometry, such as the wall shear stress on the deformed wall, add the
+displacement of each step to the reference mesh themselves.
+
+A step counts for a field only if the field was written at it: io4dolfinx records the steps each field was
+written at, and the tools neither use nor read a field at a step it lacks (such as the time the mesh was
+written at, when that is before the first data).
+
 Every tool takes `--folder <run>`, and also `--input`, `--parameters` and `--output` to give the paths
 explicitly. Tools that go through the steps take the window `-st/--start-time`, `-et/--end-time` (both
 included) and `--stride`. A run that was restarted, possibly on another number of ranks, may have written several files: give
 them all with `--input`, in time order. Where two files overlap in time, the later one takes over from its
-first step. Points are matched between files by their coordinates, since io4dolfinx orders them by the
-partition of the run that wrote them.
+first step with data. Times within a thousandth of the time step count as the same, in the time window and where
+files overlap, since times accumulated by `t += dt` drift from `n * dt`. Points are matched between files by their
+coordinates, since io4dolfinx orders them by the partition of the run that wrote them.
 
 ### `parameters.json`
 

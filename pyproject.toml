@@ -39,10 +39,14 @@ vaspx-convert-mesh = "vasp.preprocessing.convert_mesh:main"
 [project.optional-dependencies]
 test = ["flake8", 'mypy', "pytest", "pytest-cov", "pytest-xdist"]
 
-docs = ["jupyter-book"]
+docs = ["jupyter-book<2"]
 
 # The FEniCSx (vaspx-*) tools; dolfinx itself comes from conda-forge, docker or a source build
 fenicsx = ["fenicsx-compat>=0.8", "io4dolfinx>=2.4", "scifem", "h5py", "scipy"]
+
+[tool.setuptools.package-data]
+# Fourier coefficients of the inflow and pressure waveforms, read by aneurysm.py and offset_stenosis.py
+"vasp.simulations" = ["FC_*"]
 
 [tool.pytest.ini_options]
 addopts = [
