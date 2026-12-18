@@ -215,8 +215,10 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     mesh_path = Path(mesh_path)
     mesh_path = mesh_path.with_name(f"{mesh_path.stem}{mesh_name_suffix}{mesh_path.suffix}")
 
-    # The matrix of the sampling region only. Its own folder, since vasp-create-hi-pass-viz needs every node.
-    formatted_data_folder_name = f"npz_{start_t}s_to_{end_t}s_stride_{stride}_save_deg_{save_deg}_region"
+    # The matrix of the sampling region only, or of the listed points only. Each in a folder of its own, since
+    # vasp-create-hi-pass-viz needs every node, and so that a point list doesn't replace the region's matrix.
+    matrix_nodes = "points" if sampling_method == "PointList" else "region"
+    formatted_data_folder_name = f"npz_{start_t}s_to_{end_t}s_stride_{stride}_save_deg_{save_deg}_{matrix_nodes}"
     formatted_data_folder = folder_path / formatted_data_folder_name
     hemodynamic_indices_folder = folder_path / "Hemodynamic_indices"  # WSS.xdmf of vasp-compute-hemo
     visualization_hi_pass_folder = folder_path / "Visualization_hi_pass"

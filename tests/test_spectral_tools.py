@@ -364,3 +364,21 @@ def test_interface_only_samples_the_interface_in_the_region(legacy_run, sampling
         assert np.all(np.linalg.norm(coords, axis=1) < fsi_region[3])
     else:
         assert np.all((coords > fsi_region[0::2]) & (coords < fsi_region[1::2]))
+
+
+def test_point_list_has_a_cache_of_its_own(legacy_run, tmp_path):
+    """PointList samples the listed nodes, from a cache of its own that leaves the region's cache as it is."""
+    full = tmp_path / "full"
+    create_transformed_matrix(legacy_run / "Visualization", full, legacy_run / "Mesh" / "mesh.h5", "case", 0.0, 0.1,
+                              "v", 1, 2)
+    _sample(legacy_run)
+    region_cache = legacy_run / "npz_0.0s_to_0.1s_stride_1_save_deg_1_region" / "v_x.npz"
+    region_ids = np.load(region_cache)["ids"]
+
+    points = [40, 3, 17]
+    _, df, *_ = _sample(legacy_run, sampling_method="PointList", point_ids=points)
+    np.testing.assert_array_equal(df.index, points)
+    np.testing.assert_array_equal(df.to_numpy(), np.load(full / "v_x.npz")["component"][points])
+    points_cache = legacy_run / "npz_0.0s_to_0.1s_stride_1_save_deg_1_points" / "v_x.npz"
+    np.testing.assert_array_equal(np.load(points_cache)["ids"], sorted(points))
+    np.testing.assert_array_equal(np.load(region_cache)["ids"], region_ids)
