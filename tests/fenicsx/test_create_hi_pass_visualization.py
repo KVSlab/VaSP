@@ -220,6 +220,7 @@ def test_errors(tone_run, shared_tmp_path):
                                  (dict(quantity="p", end=0.001), ValueError, "filtering needs more"),
                                  (dict(quantity="p", bands=[Band(600, 700)]), ValueError, "Nyquist"),
                                  (dict(quantity="d", domain="wall"), ValueError, "Unknown domain"),
+                                 (dict(quantity="strain", domain="solid"), ValueError, "--domain does not apply"),
                                  (dict(quantity="p", points=[0, 0]), ValueError, "x y z"),
                                  (dict(quantity="p", amplitude=True, end=0.25), ValueError, "250 steps"),
                                  (dict(quantity="p", amplitude=True, window=300), ValueError, "shorter")]:

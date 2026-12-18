@@ -309,7 +309,7 @@ must be equally spaced.
 | `--multiband` | off | chain the bands into one filter and one file |
 | `--order` | 5 | order of each Butterworth filter |
 | `--amplitude`, `--window` | off, 250 (50 for `strain`, `stress`) | write the moving RMS amplitude over `window` steps, which must be fewer than the selected steps |
-| `--domain` | `solid` for `d`, `fluid` for `v`, `p` | `fluid`, `solid` or `all` |
+| `--domain` | `solid` for `d`, `fluid` for `v`, `p` | `fluid`, `solid` or `all`; refused for `strain` and `stress` |
 | `--points` | none | x y z of each point to write the time series at, to CSV |
 | `-st`, `--start-time`, `-et`, `--end-time`, `--stride` | every step | time window, ends included |
 

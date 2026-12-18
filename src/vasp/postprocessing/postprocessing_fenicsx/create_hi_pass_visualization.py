@@ -162,10 +162,11 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
     holds its moving RMS over ``window`` steps (default 250, and 50 for strain and stress, as in the legacy tool;
     it must be shorter than the selected steps) and the magnitude of that, whose percentiles over the nodes at
     each step go to ``<field>_<band>_amplitude.csv``. ``domain`` (fluid, solid or all) is the part of the mesh of
-    ``d``, ``v`` and ``p`` (default: solid for d, fluid for v and p). ``strain`` and ``stress`` are read from
-    ``stress_strain`` (default ``<output>/stress_strain.vtkhdf``). ``points`` (x y z of each, flat or (n, 3)) adds
-    ``<field>_points.csv`` with the node of the domain nearest each point, and ``<field>_<band>_point_<i>.csv``
-    with the raw and filtered series there (and the amplitude). Returns the paths of the VTKHDF files.
+    ``d``, ``v`` and ``p`` (default: solid for d, fluid for v and p; refused for strain and stress). ``strain``
+    and ``stress`` are read from ``stress_strain`` (default ``<output>/stress_strain.vtkhdf``). ``points``
+    (x y z of each, flat or (n, 3)) adds ``<field>_points.csv`` with the node of the domain nearest each point,
+    and ``<field>_<band>_point_<i>.csv`` with the raw and filtered series there (and the amplitude). Returns the
+    paths of the VTKHDF files.
     """
     def log(message: str) -> None:
         if verbose and comm.rank == 0:
@@ -179,6 +180,9 @@ def create_hi_pass_visualization(inputs: Sequence[str | Path], parameters: str |
     if points is not None and (np.size(points) == 0 or np.size(points) % 3):
         raise ValueError("points needs x y z of each point")
     if q.domain is None:
+        if domain is not None:
+            raise ValueError(f"--domain does not apply to {quantity}: it is read on the cells of the output of "
+                             "vaspx-compute-stress")
         source = Path(stress_strain) if stress_strain is not None else output / STRESS_STRAIN_NAME
         if not source.exists():
             raise FileNotFoundError(f"{source} not found: run vaspx-compute-stress first, or give its output")
@@ -304,7 +308,8 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help=f"length of the moving RMS window, in steps, shorter than the selected steps (default "
                              f"{WINDOW}, {TENSOR_WINDOW} for strain and stress, as in the legacy tool)")
     parser.add_argument("--domain", choices=["fluid", "solid", "all"],
-                        help="part of the mesh for d, v and p (default: solid for d, fluid for v and p)")
+                        help="part of the mesh for d, v and p (default: solid for d, fluid for v and p); not for "
+                             "strain and stress")
     parser.add_argument("--stress-strain", type=Path,
                         help=f"output of vaspx-compute-stress, for strain and stress (default "
                              f"<output>/{STRESS_STRAIN_NAME})")
