@@ -1,0 +1,6 @@
+# Versions of the FEniCSx pip dependencies that the FEniCSx CI job (test_fenicsx.yml) installs, known to work with
+# the dolfinx image it runs in. pyproject.toml's fenicsx extra gives only lower bounds; update these together with
+# the image.
+fenicsx-compat==0.8.0
+io4dolfinx==2.4.0
+scifem==0.28.0
