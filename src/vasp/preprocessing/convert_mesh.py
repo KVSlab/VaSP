@@ -130,7 +130,19 @@ def main(argv: Sequence[str] | None = None) -> None:
                         help="output .xdmf file, with its data in the .h5 file of the same name "
                              "(default: <mesh>_tagged.xdmf)")
     args = parser.parse_args(argv)
+    if _mpi_size() > 1:
+        raise SystemExit("vaspx-convert-mesh runs on one process: under mpirun every rank would write the same "
+                         "files at once. Run it without mpirun.")
     print(f"Wrote {convert_mesh(args.mesh, args.output)}")
+
+
+def _mpi_size() -> int:
+    """The number of MPI processes, 1 without mpi4py (which the conversion itself doesn't need)."""
+    try:
+        from mpi4py import MPI
+    except ImportError:
+        return 1
+    return MPI.COMM_WORLD.size
 
 
 if __name__ == "__main__":
