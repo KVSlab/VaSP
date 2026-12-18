@@ -37,6 +37,9 @@ class RunParameters:
         """The solid cell tags: one per material, or the ``solid`` cell tag if no materials are given."""
         if self.solid_materials:
             return [int(m["cell_tag"]) for m in self.solid_materials]
+        if "solid" not in self.cell_tags:
+            raise ValueError("The run parameters give neither solid_materials nor a 'solid' cell tag in cell_tags, "
+                             "so the solid cells are unknown")
         return [int(self.cell_tags["solid"])]
 
 
@@ -70,11 +73,33 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output", type=Path, help=f"output folder (default <folder>/{OUTPUT_NAME})")
 
 
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, not '{text}'")
+    return value
+
+
+class _TimeWindowAction(argparse.Action):
+    """Stores -st or -et, and fails once both are given with the start after the end."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        start, end = getattr(namespace, "start_time", None), getattr(namespace, "end_time", None)
+        if start is not None and end is not None and start > end:
+            parser.error(f"the start time (-st) {start:g} is after the end time (-et) {end:g}")
+
+
 def add_time_arguments(parser: argparse.ArgumentParser) -> None:
     """The time-window options: ``args.start_time``, ``args.end_time`` (both included) and ``args.stride``."""
-    parser.add_argument("-st", "--start-time", type=float, help="first time to include (default: the first step)")
-    parser.add_argument("-et", "--end-time", type=float, help="last time to include (default: the last step)")
-    parser.add_argument("--stride", type=int, default=1, help="use every stride-th step of the window")
+    parser.add_argument("-st", "--start-time", type=float, action=_TimeWindowAction,
+                        help="first time to include (default: the first step)")
+    parser.add_argument("-et", "--end-time", type=float, action=_TimeWindowAction,
+                        help="last time to include (default: the last step)")
+    parser.add_argument("--stride", type=_positive_int, default=1, help="use every stride-th step of the window")
 
 
 def resolve_run_paths(args: argparse.Namespace) -> RunPaths:

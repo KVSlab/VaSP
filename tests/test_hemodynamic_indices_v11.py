@@ -63,7 +63,9 @@ def run_legacy(folder: Path, case: str) -> dict:
     try:
         compute_hemodyanamics(folder / "Visualization_separate_domain", folder / "Mesh" / "mesh.h5", MU)
         error = None
-    except AssertionError as e:  # its own OSI check, after the indices are written
+    except AssertionError as e:
+        if not str(e).startswith("OSI "):  # its own OSI check, after the indices are written
+            raise
         error = e
 
     boundary = BoundaryMesh(mesh, "exterior")
@@ -107,14 +109,25 @@ def exact_dofs(case: str, run: dict):
     return np.all(np.isclose(run["wss"], expected, rtol=1e-8, atol=1e-12), axis=(0, 2))
 
 
-@pytest.mark.parametrize("case", ["linear", "constant", "reversing"])
+@pytest.mark.parametrize("case", CASES)
 def test_wss_v11(case, legacy):
-    """The legacy WSS is exact on part of the wall, where the indices are then compared."""
-    exact = exact_dofs(case, legacy(case))
+    """The legacy run completes (but for its OSI check, in the zero case only) and its WSS is exact on part of
+    the wall, where the indices are then compared. This guards the xfails below against a run that fails for
+    another reason."""
+    run = legacy(case)
+    assert (run["error"] is not None) == (case == "zero")
+    exact = exact_dofs(case, run)
     assert np.count_nonzero(exact) >= 6
 
 
-@pytest.mark.parametrize("case", [pytest.param(case, marks=pytest.mark.xfail(strict=True)) for case in CASES])
+def test_zero_wss_osi_v11(legacy):
+    """The reason the zero case fails: OSI is 0 / 0, NaN, where there is no WSS."""
+    run = legacy("zero")
+    assert np.all(np.isnan(run["indices"]["OSI"][exact_dofs("zero", run)]))
+
+
+@pytest.mark.parametrize("case", [pytest.param(case, marks=pytest.mark.xfail(strict=True, raises=AssertionError))
+                                  for case in CASES])
 def test_indices_v11(case, legacy):
     run = legacy(case)
     if run["error"] is not None:

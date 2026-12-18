@@ -135,14 +135,19 @@ def test_refuse_mismatched_tags(tmp_path):
 
 def test_main(shared_tmp_path):
     comm = MPI.COMM_WORLD
+    if comm.size > 1:
+        # Every rank would write the same files at once
+        output = shared_tmp_path / "refused.xdmf"
+        with pytest.raises(SystemExit, match="runs on one process"):
+            main([str(DATA / "cylinder" / "cylinder.h5"), str(output)])
+        assert not output.exists()
+        return
     mesh_path = shared_tmp_path / "mesh.h5"
-    if comm.rank == 0:
-        mesh_path.write_bytes((DATA / "cylinder" / "cylinder.h5").read_bytes())
-        main([str(mesh_path)])
-        # <mesh>.xdmf would write its data over the input
-        with pytest.raises(ValueError, match="would write its data"):
-            main([str(mesh_path), str(mesh_path.with_suffix(".xdmf"))])
-    comm.barrier()
+    mesh_path.write_bytes((DATA / "cylinder" / "cylinder.h5").read_bytes())
+    main([str(mesh_path)])
+    # <mesh>.xdmf would write its data over the input
+    with pytest.raises(ValueError, match="would write its data"):
+        main([str(mesh_path), str(mesh_path.with_suffix(".xdmf"))])
     xdmf_path = default_xdmf_path(mesh_path)
     assert xdmf_path.name == "mesh_tagged.xdmf" and xdmf_path.with_suffix(".h5").is_file()
     with dolfinx.io.XDMFFile(comm, xdmf_path, "r") as xdmf:

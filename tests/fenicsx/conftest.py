@@ -38,20 +38,47 @@ def cylinder_run(tmp_path_factory) -> Path:
 
 
 def _permuted_copy(source: Path, target: Path, seed: int = 0) -> np.ndarray:
-    """Copy ``source`` with its points in another order, as a run on another number of ranks writes them.
-    Returns ``perm``, with new point i the old point ``perm[i]``."""
+    """Copy ``source``, an io4dolfinx VTKHDF file, with its points in another order, as a run on another number of
+    ranks writes them. Returns ``perm``, with new point i the old point ``perm[i]``.
+
+    io4dolfinx writes one block for the mesh and one for each set of tags (``mesh_domains``, ...), which hard-link
+    the mesh's ``Points`` but have their own ``Connectivity``. Every distinct ``Points`` is permuted once, and every
+    ``Connectivity`` and ``PointData`` array of a block is remapped once, with the permutation of its block's
+    points, so the copy holds the same mesh, tags and data as ``source``."""
     shutil.copy(source, target)
     with h5py.File(target, "r+") as f:
-        grid = f["VTKHDF/mesh"]
-        n = grid["Points"].shape[0]
-        perm = np.random.default_rng(seed).permutation(n)
-        grid["Points"][:] = grid["Points"][:][perm]
-        old_to_new = np.argsort(perm)
-        grid["Connectivity"][:] = old_to_new[grid["Connectivity"][:]]
-        for name, data in grid["PointData"].items():
-            values = data[:].reshape(-1, n, data.shape[1])
-            data[:] = values[:, perm].reshape(data.shape)
-    return perm
+
+        def address(dataset) -> int:
+            return h5py.h5o.get_info(dataset.id).addr
+
+        def is_grid(block) -> bool:
+            kind = block.attrs.get("Type") if isinstance(block, h5py.Group) else None
+            return (kind.decode() if isinstance(kind, bytes) else kind) == "UnstructuredGrid"
+
+        blocks = [block for block in f["VTKHDF"].values() if is_grid(block)]
+        assert blocks, f"No UnstructuredGrid block in {source}"
+        rng = np.random.default_rng(seed)
+        perms: dict[int, np.ndarray] = {}  # address of a Points dataset: its permutation
+        done: set[int] = set()  # addresses of the Connectivity and PointData arrays remapped
+        for block in blocks:
+            points = block["Points"]
+            n = points.shape[0]
+            if address(points) not in perms:
+                perm = rng.permutation(n)
+                points[:] = points[:][perm]
+                perms[address(points)] = perm
+            perm = perms[address(points)]
+            if address(block["Connectivity"]) not in done:
+                done.add(address(block["Connectivity"]))
+                block["Connectivity"][:] = np.argsort(perm)[block["Connectivity"][:]]
+            for data in block.get("PointData", {}).values():
+                if address(data) not in done:
+                    done.add(address(data))
+                    values = data[:].reshape(-1, n, data.shape[1])
+                    data[:] = values[:, perm].reshape(data.shape)
+        # The points of the mesh's block, the one with the point data (the tags' blocks link to them)
+        mesh_block = next((block for block in blocks if "PointData" in block), blocks[0])
+        return perms[address(mesh_block["Points"])]
 
 
 @pytest.fixture

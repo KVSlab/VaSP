@@ -38,7 +38,8 @@ vaspx-convert-mesh my_mesh.h5 out/mesh.xdmf  # or another name
 It takes any cell type of legacy dolfin (intervals, triangles, quadrilaterals, tetrahedra, hexahedra), as named in
 the file. It needs only `h5py`, so it also runs in the legacy environment. The output is never named `my_mesh.xdmf`,
 because its data would then go to `my_mesh.h5`, the input. A mesh without `domains` and `boundaries`, such as
-the `*_fluid_only.h5` of `vasp-separate-mesh`, is refused.
+the `*_fluid_only.h5` of `vasp-separate-mesh`, is refused. It runs serially: under `mpirun` with more than one
+process it stops, since every process would write the same files.
 
 ## The run folder
 
@@ -57,12 +58,21 @@ wrote it.
 (`io4dolfinx.write_meshtags`), and at each written step the point data `displacement`, `velocity` and `pressure`
 (`io4dolfinx.write_point_data`), all at the geometry nodes. The step times and mesh degree come from this file.
 
+The mesh is the reference configuration, and `displacement` is the total displacement from it, not the increment of
+a step. The tools that need the deformed geometry, such as the wall shear stress on the deformed wall, add the
+displacement of each step to the reference mesh themselves.
+
+A step counts for a field only if the field was written at it: io4dolfinx records the steps each field was
+written at, and the tools neither use nor read a field at a step it lacks (such as the time the mesh was
+written at, when that is before the first data).
+
 Every tool takes `--folder <run>`, and also `--input`, `--parameters` and `--output` to give the paths
 explicitly. Tools that go through the steps take the window `-st/--start-time`, `-et/--end-time` (both
 included) and `--stride`. A run that was restarted, possibly on another number of ranks, may have written several files: give
 them all with `--input`, in time order. Where two files overlap in time, the later one takes over from its
-first step. Points are matched between files by their coordinates, since io4dolfinx orders them by the
-partition of the run that wrote them.
+first step with data. Times within a thousandth of the time step count as the same, in the time window and where
+files overlap, since times accumulated by `t += dt` drift from `n * dt`. Points are matched between files by their
+coordinates, since io4dolfinx orders them by the partition of the run that wrote them.
 
 ### `parameters.json`
 
@@ -133,9 +143,11 @@ the same cases on the legacy tool, which fails them.
 
 Output, in `<run>/postprocessing/`, as cell data on the wall triangles:
 
-- `wss.vtkhdf`: `WSS` at every selected step (left out with `--no-wss`), and the run's `displacement` of the wall
-  as point data, to show the deformed wall with ParaView's Warp By Vector
-- `hemodynamic_indices.vtkhdf`: `TAWSS`, `OSI`, `RRT`, `ECAP` and `TWSSG`, at the time of the last step
+- `wss.vtkhdf`: `WSS` at every selected step, and the run's `displacement` of the wall as point data, to show the
+  deformed wall with ParaView's Warp By Vector. With `--no-wss` this file is not written at all, and one left by
+  an earlier run is removed, so that it can't be mistaken for the output of this one.
+- `hemodynamic_indices.vtkhdf`: `TAWSS`, `OSI`, `RRT`, `ECAP` and `TWSSG`. The file holds a single time step,
+  stamped with the time of the last selected step (not the middle or the start of the averaging window).
 
 On the 100k aneurysm mesh (4455 wall triangles, 101 steps), the tool takes about 3.5 s on 1–8 ranks,
 start-up included. The legacy chain on the same window took 14 s for refine, separate and create-hdf5, then
