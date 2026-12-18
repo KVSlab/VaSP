@@ -197,7 +197,7 @@ In the following, we will give an overview and explanations for each scripts.
    ```console
    vasp-create-spectrograms-chromagrams --folder /path/to/your/result -q d --start-time 0.951 --end-time 1.902
    ```
-   With `--sampling-method RandomPoint` (the default), `--n-samples` nodes (default 1000) are drawn from the region without replacement, with the random generator seeded by `--seed` (default 0): runs with the same options sample the same nodes, so a spectrum and a spectrogram made separately describe the same points. If the region has fewer nodes, all of them are used.
+   With `--sampling-method RandomPoint` (the default), `--n-samples` nodes (default 1000) are drawn from the region without replacement, with the random generator seeded by `--seed` (default 0): runs with the same options sample the same nodes, so a spectrum and a spectrogram made separately describe the same points. If the region has fewer nodes, all of them are used. The output files, in `Spectrograms/`, are named after the quantity, the component, the number of nodes sampled and the seed, e.g. `v_all_n_samples_1000_seed_0_psd_no_filter_<case>.csv`, so that runs with another seed or number of samples don't overwrite each other. With `--sampling-method PointList`, they are named after the quantity, the component and the point list, e.g. `v_all_<case>_PointList_[1003, 1112]_..._spectrogram.png`.
 
    The time series of a node holds every `--stride`-th saved step from `--start-time` to `--end-time`, both included, and its sample rate is that of the saved steps divided by the stride, so it is right whatever the run's `save_step`.
 

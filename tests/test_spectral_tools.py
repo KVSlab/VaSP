@@ -231,7 +231,7 @@ def _run_tool(monkeypatch, main, folder: Path, *options: str) -> None:
 
 def test_create_spectrum_peaks_at_the_frequency(legacy_run, monkeypatch):
     _run_tool(monkeypatch, create_spectrum.main, legacy_run, "-q", "v")
-    csv = legacy_run / "Spectrograms" / f"v_all_n_samples_20_psd_no_filter_{legacy_run.parent.name}.csv"
+    csv = legacy_run / "Spectrograms" / f"v_all_n_samples_20_seed_0_psd_no_filter_{legacy_run.parent.name}.csv"
     assert peak_frequency(csv) == pytest.approx(FREQUENCY["v"], abs=0.1)
 
 
@@ -254,7 +254,17 @@ def test_create_spectrum_with_save_step(tmp_path, monkeypatch, stride):
 def test_create_spectrograms_chromagrams(legacy_run, monkeypatch):
     _run_tool(monkeypatch, create_spectrograms_chromagrams.main, legacy_run, "-q", "d", "--fsi-region", "0", "0", "0",
               "0.001")
-    assert len(list((legacy_run / "Spectrograms").glob("d_all_n_samples_20_*spectrogram.csv"))) == 1
+    assert len(list((legacy_run / "Spectrograms").glob("d_all_n_samples_20_seed_0_*spectrogram.csv"))) == 1
+
+
+def test_output_names_have_the_seed_and_the_number_of_samples(legacy_run, monkeypatch):
+    """Runs with another seed don't overwrite each other's files, and the name has the number of nodes sampled."""
+    for seed in ["0", "1"]:
+        _run_tool(monkeypatch, create_spectrum.main, legacy_run, "-q", "v", "--seed", seed)
+    _run_tool(monkeypatch, create_spectrum.main, legacy_run, "-q", "v", "--n-samples", "100000")
+    num_nodes = len(_sample(legacy_run, n_samples=100000)[1])
+    assert sorted(csv.name.split("_psd")[0] for csv in (legacy_run / "Spectrograms").glob("*.csv")) == \
+        sorted(["v_all_n_samples_20_seed_0", "v_all_n_samples_20_seed_1", f"v_all_n_samples_{num_nodes}_seed_0"])
 
 
 def test_spectrograms_cache_only_the_sampling_region(legacy_run, tmp_path):
@@ -307,7 +317,7 @@ def test_spectra_of_all_rows_at_once_match_row_by_row():
 def test_pressure_with_the_default_component(legacy_run, monkeypatch):
     """Pressure is a scalar: the default --component all gives its spectrum."""
     _run_tool(monkeypatch, create_spectrum.main, legacy_run, "-q", "p")
-    csv = legacy_run / "Spectrograms" / f"p_mag_n_samples_20_psd_no_filter_{legacy_run.parent.name}.csv"
+    csv = legacy_run / "Spectrograms" / f"p_mag_n_samples_20_seed_0_psd_no_filter_{legacy_run.parent.name}.csv"
     assert peak_frequency(csv) == pytest.approx(FREQUENCY["p"], abs=0.1)
     with pytest.raises(ValueError, match="no component"):
         _sample(legacy_run, quantity="p", component="x")

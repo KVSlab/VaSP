@@ -283,11 +283,9 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
             logging.warning(f"WARNING: Only {len(region_ids)} nodes in the region, fewer than --n-samples {n_samples}")
         idx_sampled = np.random.default_rng(seed).choice(region_ids, min(n_samples, len(region_ids)),
                                                          replace=False)
-        quantity_component_name = f"{quantity}_{component}_n_samples_{n_samples}"
     elif sampling_method == "PointList":
         idx_sampled = np.array(point_ids)
         case_name = f"{case_name}_{sampling_method}_{point_ids}"
-        quantity_component_name = f"{quantity}_{component}"
         logging.info(f"--- Single Point spectrogram for point: {point_ids}")
     elif sampling_method == "Spatial":
         # See old code for implementation if needed
@@ -297,6 +295,7 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
                          "'PointList', or 'Spatial'.")
 
     logging.info("--- Obtained sample point IDs\n")
+    quantity_component_name = sampling_name(quantity, component, sampling_method, len(idx_sampled), seed)
 
     # The nodes to make the matrix for: the whole region, so that the matrix serves any samples of it
     matrix_ids = np.unique(region_ids if sampling_method == "RandomPoint" else idx_sampled)
@@ -337,6 +336,27 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
             df_selected_components = pd.concat([df_selected_components, df])
 
     return quantity_component_name, df_selected_components, case_name, image_folder, visualization_hi_pass_folder
+
+
+def sampling_name(quantity: str, component: str, sampling_method: str, num_samples: int, seed: int) -> str:
+    """
+    The name of the samples that starts the spectral tools' output file names.
+
+    Args:
+        quantity (str): Quantity sampled.
+        component (str): Its component.
+        sampling_method (str): "RandomPoint" or "PointList".
+        num_samples (int): The number of nodes sampled, fewer than --n-samples if the region has fewer.
+        seed (int): Seed of the random sampling.
+
+    Returns:
+        str: For RandomPoint ``<quantity>_<component>_n_samples_<num_samples>_seed_<seed>``, e.g.
+            ``v_all_n_samples_1000_seed_0``, so that runs with another seed or number of samples don't overwrite each
+            other's files; otherwise ``<quantity>_<component>``.
+    """
+    if sampling_method == "RandomPoint":
+        return f"{quantity}_{component}_n_samples_{num_samples}_seed_{seed}"
+    return f"{quantity}_{component}"
 
 
 def find_points_in_sphere(center: np.ndarray, radius: float, coords: np.ndarray) -> np.ndarray:
