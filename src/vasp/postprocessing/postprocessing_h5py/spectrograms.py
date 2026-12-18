@@ -16,7 +16,7 @@ from typing import Union, Optional, Literal
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.signal import butter, filtfilt, sosfiltfilt, spectrogram, periodogram
+from scipy.signal import butter, sosfiltfilt, spectrogram, periodogram
 from scipy.interpolate import RectBivariateSpline
 from scipy.io import wavfile
 
@@ -559,12 +559,14 @@ def butter_bandpass_filter(data: np.ndarray, lowcut: float = 25.0, highcut: floa
     Returns:
         np.ndarray: Filtered data.
 
+    The filter is applied forwards and backwards along the last axis, as second-order sections, as in
+    :py:func:`filter_time_data`.
+
     Author:
         Daniel Macdonald
     """
-    b, a = butter_bandpass(lowcut, highcut, fs, order=order, btype=btype)
-    y = filtfilt(b, a, data)
-    return y
+    sos = butter_bandpass(lowcut, highcut, fs, order=order, btype=btype, output='sos')
+    return sosfiltfilt(sos, data, axis=-1)
 
 
 def filter_time_data(df: pd.DataFrame, fs: float, lowcut: float = 25.0, highcut: float = 15000.0,

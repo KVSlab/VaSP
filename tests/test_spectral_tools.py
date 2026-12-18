@@ -20,8 +20,8 @@ from vasp.postprocessing.postprocessing_common import get_domain_ids, output_fil
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
     cache_matches, create_xdmf_file, get_sampling_constants, get_wss_coords, matrix_times, read_npz_rows
 from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum, spectrograms
-from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass, filter_time_data, \
-    find_points_in_sphere, get_psd, get_spectrogram, read_spectrogram_data, shift_bit_length
+from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass, butter_bandpass_filter, \
+    filter_time_data, find_points_in_sphere, get_psd, get_spectrogram, read_spectrogram_data, shift_bit_length
 
 matplotlib.use("Agg")
 
@@ -326,6 +326,10 @@ def test_high_pass_filter_at_high_sampling_rates(fs):
     assert filtered.columns.equals(df.columns)
     middle = slice(len(t) // 4, 3 * len(t) // 4)
     np.testing.assert_allclose(filtered.to_numpy()[:, middle], np.stack([tone, tone])[:, middle], atol=5e-3)
+    # The band-pass of vasp-create-hi-pass-viz
+    for row in df.to_numpy():
+        np.testing.assert_allclose(butter_bandpass_filter(row, lowcut=25.0, highcut=400.0, fs=fs)[middle],
+                                   tone[middle], atol=5e-3)
 
 
 def test_pressure_with_the_default_component(legacy_run, monkeypatch):
