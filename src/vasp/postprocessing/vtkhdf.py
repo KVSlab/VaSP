@@ -217,6 +217,10 @@ def time_series(files: Sequence[VTKHDFFile], names: Iterable[str] | None = None)
 def select_steps(steps: Sequence[Step], start: float | None = None, end: float | None = None,
                  stride: int = 1) -> list[Step]:
     """Every ``stride``-th of ``steps`` with ``start <= t <= end``, up to :py:func:`time_tolerance` of the steps."""
+    if isinstance(stride, bool) or not isinstance(stride, (int, np.integer)) or stride < 1:
+        raise ValueError(f"The stride must be a positive integer, not {stride!r}")
+    if start is not None and end is not None and start > end:
+        raise ValueError(f"The start time {start:g} is after the end time {end:g}")
     tol = time_tolerance([s.time for s in steps])
     selected = [s for s in steps
                 if (start is None or s.time >= start - tol) and (end is None or s.time <= end + tol)]

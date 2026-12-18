@@ -147,3 +147,13 @@ def test_times_accumulated_by_time_steps():
     restart = _Times(0.951 + dt * np.arange(5), "restart.vtkhdf")
     run = time_series([_Times(times, "run.vtkhdf"), restart])
     assert len(run) == 95_099 + 5 and run[95_098] == steps[-2] and run[95_099] == Step(0.951, 1, 0)
+
+
+def test_select_steps_refuses_bad_windows():
+    steps = [Step(0.1 * k, 0, k) for k in range(5)]
+    assert select_steps(steps, 0.1, 0.1) == [steps[1]]
+    for stride in (0, -1, 1.5, True):
+        with pytest.raises(ValueError, match="stride must be a positive integer"):
+            select_steps(steps, stride=stride)
+    with pytest.raises(ValueError, match="after the end time"):
+        select_steps(steps, start=0.3, end=0.2)
