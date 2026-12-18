@@ -46,7 +46,7 @@ class VTKHDFFile:
         parts = self._steps["NumberOfParts"][:] if "NumberOfParts" in self._steps else np.ones(1)
         if np.any(parts != 1):
             self.close()
-            raise ValueError(f"{self.path}: block '{block}' has {int(parts.max())} parts at a step; only files with "
+            raise ValueError(f"{self.path}: block '{block}' has {int(np.max(parts))} parts at a step; only files with "
                              "one part per step, as io4dolfinx writes them, can be read")
         self._written: dict[tuple[str, str], npt.NDArray[np.int64]] = {}
 
@@ -156,7 +156,7 @@ def _read(dataset: h5py.Dataset, offset: int, num: int,
         values = np.empty((0,) + dataset.shape[1:], dtype=dataset.dtype)
     else:
         rows = np.asarray(rows)
-        lo, hi = int(rows.min()), int(rows.max()) + 1
+        lo, hi = int(np.min(rows)), int(np.max(rows)) + 1
         if len(rows) < _SPARSE_READ_RATIO * (hi - lo):
             # h5py needs increasing, unique indices
             unique, inverse = np.unique(rows, return_inverse=True)
