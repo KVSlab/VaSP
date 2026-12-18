@@ -39,12 +39,12 @@ test = ["flake8", 'mypy', "pytest", "pytest-cov", "pytest-xdist"]
 
 docs = ["jupyter-book<2"]
 
+# The FEniCSx tools; dolfinx (0.11 or later) itself comes from conda-forge, docker or a source build
+fenicsx = ["fenicsx-compat>=0.8", "scifem"]
+
 [tool.setuptools.package-data]
 # Fourier coefficients of the inflow and pressure waveforms, read by aneurysm.py and offset_stenosis.py
 "vasp.simulations" = ["FC_*"]
-
-# The FEniCSx tools; dolfinx (0.11 or later) itself comes from conda-forge, docker or a source build
-fenicsx = ["fenicsx-compat>=0.8", "scifem"]
 
 [tool.pytest.ini_options]
 addopts = [
