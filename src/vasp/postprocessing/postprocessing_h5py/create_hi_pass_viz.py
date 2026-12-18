@@ -20,10 +20,11 @@ from numpy import linalg as LA
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 
-from vasp.postprocessing.postprocessing_common import read_parameters_from_file, output_file_lists
+from vasp.postprocessing.postprocessing_common import read_parameters_from_file
 from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass_filter
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    create_point_trace, create_xdmf_file, calculate_windowed_rms, get_eig, create_checkpoint_xdmf_file
+    create_point_trace, create_xdmf_file, calculate_windowed_rms, get_eig, create_checkpoint_xdmf_file, \
+    cache_matches, matrix_times, dg1_node_dofs, TENSOR_LAYOUT
 
 
 def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_path: Path, time_between_files: float,
@@ -133,7 +134,6 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
 
         n_nodes_fsi = coord_array_fsi.shape[0]
         n_elements_fsi = topo_array_fsi.shape[0]
-        n_cells_fsi = int(n_elements_fsi / 8)
 
         # Get number of timesteps
         num_ts = components_data[0].shape[1]
@@ -187,6 +187,8 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
         geo_array[...] = coord_array_fsi
         topo_array = vector_data_amplitude.create_dataset("Mesh/0/mesh/topology", (n_elements_fsi, 4), dtype="i")
         topo_array[...] = topo_array_fsi
+    # The single-band filter type, which decides below whether there is an amplitude to compute
+    filter_type_single = filter_type
     for idy in tqdm(range(components_data[0].shape[0]), desc="--- Filtering nodes", unit=" node"):
         if filter_type == "multiband":
             # Loop through the bands and either bandpass or bandstop filter them
@@ -195,7 +197,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                     # Apply butterworth bandpass or bandstop filter
                     components_data[component_index][idy, :] = \
                         butter_bandpass_filter(component_data[idy, :], lowcut=low_freq, highcut=high_freq,
-                                               fs=int(1 / time_between_files) - 1, btype=filter_type_band)
+                                               fs=1 / time_between_files, btype=filter_type_band)
         else:
             critical_freq = int(1 / time_between_files) / 2 - 1
 
@@ -212,12 +214,12 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                 # Apply butterworth bandpass or bandstop filter
                 components_data[component_index][idy, :] = \
                     butter_bandpass_filter(component_data[idy, :], lowcut=lowcut, highcut=highcut,
-                                           fs=int(1 / time_between_files) - 1, btype=filter_type_single)
+                                           fs=1 / time_between_files, btype=filter_type_single)
 
     # If amplitude is selected, calculate moving RMS amplitude for the results
     if amplitude:
         rms_magnitude = np.zeros((n_nodes_fsi, num_ts)) if quantity not in {"strain", "stress"} else \
-            np.zeros((int(n_cells_fsi * 4), num_ts))
+            np.zeros((components_data[0].shape[0], num_ts))
         components_data_amplitude = np.zeros_like(components_data)
         if not filter_type_single == "lowpass":
             # NOTE: Fixing the window size to 250 for now. It would be better to make this a parameter.
@@ -228,6 +230,18 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                         calculate_windowed_rms(component_data[idy, :], window_size)
         else:
             components_data_amplitude = np.array(components_data)
+
+    if quantity in {"strain", "stress"}:
+        # The rows of the matrices are the cell nodes of dg1_node_dofs: the dofs of each, to write the values back
+        assert dof_info is not None
+        tensor_dofs = dg1_node_dofs(dof_info, 9)
+        mps_dofs = dg1_node_dofs(dof_info_amplitude, 1)[:, 0] if dof_info_amplitude is not None else None
+
+        def tensor_values(rows: np.ndarray) -> np.ndarray:
+            """The dof vector of a tensor given at each cell node, shape (cell nodes, 9)."""
+            values = np.empty(tensor_dofs.size)
+            values[tensor_dofs.ravel()] = rows.ravel()
+            return values
 
     # 2. Loop through elements and load in the data
     for idx in tqdm(range(num_ts), desc="--- Saving data", unit=" timestep"):
@@ -251,7 +265,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                     dof_array = vector_data.create_dataset(f"{array_name}/{name}", data=data)
                     dof_array[:] = data
 
-            v_array = np.zeros((int(n_cells_fsi * 4), 9))
+            v_array = np.zeros((len(tensor_dofs), 9))
             v_array[:, 0] = components_data[0][:, idx]  # 11
             v_array[:, 1] = components_data[1][:, idx]  # 12
             v_array[:, 2] = components_data[5][:, idx]  # 31
@@ -261,9 +275,9 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
             v_array[:, 6] = components_data[5][:, idx]  # 31
             v_array[:, 7] = components_data[3][:, idx]  # 23
             v_array[:, 8] = components_data[4][:, idx]  # 33
-            # flatten the array because strain is saved with `write_checkpoint` as one-dimensional array
-            v_array_flat = vector_data.create_dataset(f"{array_name}/vector", (int(n_cells_fsi * 4 * 9), 1))
-            v_array_flat[:, 0] = v_array.flatten()
+            # Back to the dofs of the input, whose dof map is written with it
+            v_array_flat = vector_data.create_dataset(f"{array_name}/vector", (tensor_dofs.size, 1))
+            v_array_flat[:, 0] = tensor_values(v_array)
             att_type = "Tensor"
 
             if amplitude:
@@ -275,7 +289,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                         dof_array = vector_data_amplitude.create_dataset(f"{array_name}/{name}", data=data)
                         dof_array[:] = data
 
-                v_array_amplitude = np.zeros((int(n_cells_fsi * 4), 9))
+                v_array_amplitude = np.zeros((len(tensor_dofs), 9))
                 v_array_amplitude[:, 0] = components_data_amplitude[0][:, idx]  # 11
                 v_array_amplitude[:, 1] = components_data_amplitude[1][:, idx]  # 12
                 v_array_amplitude[:, 2] = components_data_amplitude[5][:, idx]  # 31
@@ -285,14 +299,14 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                 v_array_amplitude[:, 6] = components_data_amplitude[5][:, idx]  # 31
                 v_array_amplitude[:, 7] = components_data_amplitude[3][:, idx]  # 23
                 v_array_amplitude[:, 8] = components_data_amplitude[4][:, idx]  # 33
-                # flatten the array because strain is saved with `write_checkpoint` as one-dimensional array
+                # Back to the dofs of the input, whose dof map is written with it
                 v_array_flat_amplitude = vector_data_amplitude.create_dataset(f"{array_name}/vector",
-                                                                              (int(n_cells_fsi * 4 * 9), 1))
-                v_array_flat_amplitude[:, 0] = v_array_amplitude.flatten()
+                                                                              (tensor_dofs.size, 1))
+                v_array_flat_amplitude[:, 0] = tensor_values(v_array_amplitude)
                 att_type = "Tensor"
 
                 # logging.info(f"--- Calculating eigenvalues for timestep #{idx}...")
-                for iel in range(int(n_cells_fsi * 4)):
+                for iel in range(len(tensor_dofs)):
                     # Create the strain tensor
                     strain_tensor = np.array([
                         [components_data_amplitude[0][iel, idx], components_data_amplitude[1][iel, idx],
@@ -320,9 +334,12 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                     for name, data in dof_info_amplitude.items():
                         dof_array = vector_data_mps.create_dataset(f"{array_name}/{name}", data=data)
                         dof_array[:] = data
-                v_array_mps = vector_data_mps.create_dataset(f"{array_name}/vector",
-                                                             (int(n_cells_fsi * 4), 1))
-                v_array_mps[:, 0] = rms_magnitude[:, idx]
+                # The rows are the tensor's cell nodes: to the dofs of MaxPrincipalStrain's dof map
+                assert mps_dofs is not None
+                mps_values = np.empty(len(mps_dofs))
+                mps_values[mps_dofs] = rms_magnitude[:, idx]
+                v_array_mps = vector_data_mps.create_dataset(f"{array_name}/vector", (len(mps_dofs), 1))
+                v_array_mps[:, 0] = mps_values
 
         else:
             v_array = vector_data.create_dataset(array_name, (n_nodes_fsi, 3))
@@ -349,7 +366,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
     elif quantity in {"strain", "stress"}:
         assert dof_info is not None
         n_nodes = dof_info["mesh/geometry"].shape[0]
-        create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, n_elements_fsi,
+        create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, len(dof_info["cells"]),
                                     n_nodes, att_type, viz_type, output_folder)
     else:
         NotImplementedError(f"Quantity {quantity} not implemented.")
@@ -362,7 +379,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
         elif quantity in {"strain", "stress"}:
             assert dof_info is not None
             n_nodes = dof_info["mesh/geometry"].shape[0]
-            create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, n_elements_fsi,
+            create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, len(dof_info["cells"]),
                                         n_nodes, att_type, viz_type_amplitude, output_folder)
         else:
             NotImplementedError(f"Quantity {quantity} not implemented.")
@@ -421,7 +438,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
             n_nodes = dof_info["mesh/geometry"].shape[0]
             att_type = "Scalar"
             # NOTE: this is for max-principal strain
-            create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, n_elements_fsi,
+            create_checkpoint_xdmf_file(num_ts, time_between_files, start_t, len(dof_info["cells"]),
                                         n_nodes, att_type, viz_type_magnitude, output_folder)
 
 
@@ -584,26 +601,35 @@ def main():
     visualization_hi_pass_folder = folder / "Visualization_hi_pass"
 
     # Create output folder and filenames
-    output_file_name = f"{quantity}_mag.npz" if quantity != "strain" else f"{quantity}_11.npz"
+    output_file_name = f"{quantity}_11.npz" if quantity in ["strain", "stress"] else f"{quantity}_mag.npz"
     formatted_data_path = formatted_data_folder / output_file_name
+    dof_info_path = formatted_data_folder / "dof_info.pkl"
+    dof_info_amplitude_path = formatted_data_folder / "dof_info_amplitude.pkl"
 
     logging.info("--- Creating high-pass visualizations...")
     logging.info(f"--- Start time: {start_time}; End time: {end_time}\n")
 
+    # The times of the matrix's columns
+    input_folder = visualization_stress_strain_folder if quantity in ["strain", "stress"] else visualization_path
+    times = matrix_times(input_folder, quantity, start_time, end_time, stride)
+
     logging.info("--- Preparing data...")
     dof_info = None
     dof_info_amplitude = None
-    if formatted_data_path.exists() and quantity not in ["strain", "stress"]:
+    layout = TENSOR_LAYOUT if quantity in ["strain", "stress"] else None
+    cache_valid = cache_matches(formatted_data_path, times, layout=layout) and \
+        (quantity not in ["strain", "stress"] or (dof_info_path.exists() and dof_info_amplitude_path.exists()))
+    if cache_valid:
         logging.info(f"--- Formatted data already exists at: {formatted_data_path}\n")
-    elif formatted_data_path.exists() and quantity in ["strain", "stress"]:
-        logging.info(f"--- Formatted data already exists at: {formatted_data_path}\n")
-        dof_info_path = formatted_data_folder / "dof_info.pkl"
-        with open(dof_info_path, "rb") as f:
-            dof_info = pickle.load(f)
-        dof_info_amplitude_path = formatted_data_folder / "dof_info_amplitude.pkl"
-        with open(dof_info_amplitude_path, "rb") as f:
-            dof_info_amplitude = pickle.load(f)
+        if quantity in ["strain", "stress"]:
+            with open(dof_info_path, "rb") as f:
+                dof_info = pickle.load(f)
+            with open(dof_info_amplitude_path, "rb") as f:
+                dof_info_amplitude = pickle.load(f)
     else:
+        if formatted_data_path.exists():
+            logging.info(f"--- The formatted data at {formatted_data_path} is not of the steps from {start_time} to "
+                         f"{end_time} with stride {stride}, or was made by an older release: making it again\n")
         # Determine mesh paths based on save_deg
         if save_deg == 1:
             mesh_path_solid = mesh_path_solid_sd1
@@ -618,26 +644,17 @@ def main():
             create_transformed_matrix(visualization_path, formatted_data_folder, mesh_path, case_name, start_time,
                                       end_time, quantity, fluid_domain_id, solid_domain_id, stride)
 
-    # Get the desired time between output files (reduce output frequency by "stride")
-    # time_between_output_files = time_between_input_files * stride
-    # time_between_output_files = dt * stride  # FIXME: Is it okay to use dt here instead of time_between_input_files?
-    # time_between_output_files = dt * 5  # FIXME: Is it okay to use dt here instead of time_between_input_files?
-    if quantity == "strain":
-        xdmf_file_path = visualization_stress_strain_folder / "GreenLagrangeStrain.xdmf"
-        h5_ts, time_ts, index_ts = output_file_lists(xdmf_file_path)
-        time_between_output_files = time_ts[2] - time_ts[1]
-    elif quantity == "stress":
-        xdmf_file_path = visualization_stress_strain_folder / "TrueStress.xdmf"
-        h5_ts, time_ts, index_ts = output_file_lists(xdmf_file_path)
-        time_between_output_files = time_ts[2] - time_ts[1]
-    else:
-        time_between_output_files = dt * stride
+    # The time between the matrix's columns: between the saved files, times the stride (not dt times the stride,
+    # unless every step was saved)
+    time_between_output_files = (times[-1] - times[0]) / (len(times) - 1) if len(times) > 1 else dt * stride
+    # The time of the first column, which the outputs start at
+    first_time = float(times[0])
 
     if quantity not in ["strain", "stress"]:
         logging.info("--- Creating point traces...")
         try:
             create_point_trace(str(formatted_data_folder), str(visualization_separate_domain_folder), point_ids,
-                               time_between_output_files, start_time, quantity)
+                               time_between_output_files, first_time, quantity)
         except Exception as e:
             logging.error(f"ERROR: Failed to create point traces: {e}")
 
@@ -645,21 +662,21 @@ def main():
         for low_freq, high_freq in zip(lower_freq, higher_freq):
             logging.info(f"\n--- Creating high-pass visualization {low_freq}-{high_freq} with amplitude...")
             create_hi_pass_viz(formatted_data_folder, visualization_hi_pass_folder, mesh_path,
-                               time_between_output_files, dof_info, dof_info_amplitude, start_time, quantity,
+                               time_between_output_files, dof_info, dof_info_amplitude, first_time, quantity,
                                low_freq, high_freq, amplitude=amplitude, overwrite=overwrite)
 
         # Create multiband high-pass visualizations
         if filter_type == "multiband":
             logging.info("\n--- Creating multiband high-pass visualization with amplitude...")
             create_hi_pass_viz(formatted_data_folder, visualization_hi_pass_folder, mesh_path,
-                               time_between_output_files, dof_info, dof_info_amplitude, start_time,
+                               time_between_output_files, dof_info, dof_info_amplitude, first_time,
                                quantity, lower_freq, higher_freq, amplitude=amplitude, filter_type="multiband",
                                pass_stop_list=pass_stop_list, overwrite=overwrite)
     elif quantity in ["strain", "stress"]:
         logging.info(f"--- Creating high-pass visualizations for {quantity}...")
         for i in range(len(lower_freq)):
             create_hi_pass_viz(formatted_data_folder, visualization_hi_pass_folder, mesh_path_solid,
-                               time_between_output_files, dof_info, dof_info_amplitude, start_time,
+                               time_between_output_files, dof_info, dof_info_amplitude, first_time,
                                quantity, lower_freq[i], higher_freq[i], amplitude=amplitude, overwrite=overwrite)
 
     logging.info(f"\n--- High-pass visualizations saved at: {visualization_hi_pass_folder}\n")
