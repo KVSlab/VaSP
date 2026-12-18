@@ -33,6 +33,12 @@ class VTKHDFFile:
         # the root's is the fallback for other writers
         self._steps = self._grid["Steps"] if "Steps" in self._grid else root["Steps"]
         self.times: npt.NDArray[np.float64] = self._steps["Values"][:]
+        # The reader takes each step to be one piece (part), as io4dolfinx writes it, gathered from all ranks
+        parts = self._steps["NumberOfParts"][:] if "NumberOfParts" in self._steps else np.ones(1)
+        if np.any(parts != 1):
+            self.close()
+            raise ValueError(f"{self.path}: block '{block}' has {int(parts.max())} parts at a step; only files with "
+                             "one part per step, as io4dolfinx writes them, can be read")
 
     def close(self) -> None:
         self._file.close()
@@ -51,16 +57,20 @@ class VTKHDFFile:
     def cell_data_names(self) -> list[str]:
         return list(self._grid["CellData"].keys()) if "CellData" in self._grid else []
 
+    def _part(self, step: int) -> int:
+        """Index of the part of ``step`` in NumberOfPoints, NumberOfCells and NumberOfConnectivityIds."""
+        return int(self._steps["PartOffsets"][step]) if "PartOffsets" in self._steps else step
+
     def points(self, step: int = 0) -> npt.NDArray[np.float64]:
         offset = self._steps["PointOffsets"][step]
-        return self._grid["Points"][offset:offset + self._grid["NumberOfPoints"][step]]
+        return self._grid["Points"][offset:offset + self._grid["NumberOfPoints"][self._part(step)]]
 
     def cells(self, step: int = 0) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.uint8]]:
         """Offsets, connectivity (point indices) and VTK types of the cells at ``step``."""
         cell_offset = self._steps["CellOffsets"][step]
         connectivity_offset = self._steps["ConnectivityIdOffsets"][step]
-        num_cells = self._grid["NumberOfCells"][step]
-        num_ids = self._grid["NumberOfConnectivityIds"][step]
+        num_cells = self._grid["NumberOfCells"][self._part(step)]
+        num_ids = self._grid["NumberOfConnectivityIds"][self._part(step)]
         # Offsets has one entry more than there are cells in each part, so its offset adds the parts before
         part_offset = self._steps["PartOffsets"][step] if "PartOffsets" in self._steps else 0
         start = cell_offset + part_offset
@@ -73,13 +83,13 @@ class VTKHDFFile:
                         rows: npt.NDArray[np.integer] | None = None) -> npt.NDArray[np.float64]:
         """Point data ``name`` at ``step``, of shape (points, components); only ``rows`` if given."""
         offset = self._steps["PointDataOffsets"][name][step]
-        num = self._grid["NumberOfPoints"][step]
+        num = self._grid["NumberOfPoints"][self._part(step)]
         return _read(self._grid["PointData"][name], offset, num, rows)
 
     def read_cell_data(self, name: str, step: int,
                        rows: npt.NDArray[np.integer] | None = None) -> npt.NDArray[np.float64]:
         offset = self._steps["CellDataOffsets"][name][step]
-        num = self._grid["NumberOfCells"][step]
+        num = self._grid["NumberOfCells"][self._part(step)]
         return _read(self._grid["CellData"][name], offset, num, rows)
 
 

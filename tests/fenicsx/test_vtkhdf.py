@@ -60,3 +60,15 @@ def test_time_series_of_restarted_run(cylinder_run, shared_tmp_path):
         np.testing.assert_allclose([s.time for s in steps], [0.001, 0.002, 0.0025, 0.0035, 0.0045])
         with pytest.raises(ValueError, match="time order"):
             time_series([b, a])
+
+
+def test_refuse_more_than_one_part_per_step(cylinder_run, shared_tmp_path):
+    source = cylinder_run / "fsi.vtkhdf"
+    target = shared_tmp_path / "parts.vtkhdf"
+    if MPI.COMM_WORLD.rank == 0:
+        shutil.copy(source, target)
+        with h5py.File(target, "r+") as f:
+            f["VTKHDF/Steps/NumberOfParts"][1] = 2
+    MPI.COMM_WORLD.barrier()
+    with pytest.raises(ValueError, match="one part per step"):
+        VTKHDFFile(target)
