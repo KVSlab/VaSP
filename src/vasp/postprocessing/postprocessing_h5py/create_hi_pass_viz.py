@@ -20,10 +20,11 @@ from numpy import linalg as LA
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 
-from vasp.postprocessing.postprocessing_common import read_parameters_from_file, output_file_lists
+from vasp.postprocessing.postprocessing_common import read_parameters_from_file
 from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass_filter
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    create_point_trace, create_xdmf_file, calculate_windowed_rms, get_eig, create_checkpoint_xdmf_file
+    create_point_trace, create_xdmf_file, calculate_windowed_rms, get_eig, create_checkpoint_xdmf_file, \
+    cache_matches, matrix_times
 
 
 def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_path: Path, time_between_files: float,
@@ -187,6 +188,8 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
         geo_array[...] = coord_array_fsi
         topo_array = vector_data_amplitude.create_dataset("Mesh/0/mesh/topology", (n_elements_fsi, 4), dtype="i")
         topo_array[...] = topo_array_fsi
+    # The single-band filter type, which decides below whether there is an amplitude to compute
+    filter_type_single = filter_type
     for idy in tqdm(range(components_data[0].shape[0]), desc="--- Filtering nodes", unit=" node"):
         if filter_type == "multiband":
             # Loop through the bands and either bandpass or bandstop filter them
@@ -195,7 +198,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                     # Apply butterworth bandpass or bandstop filter
                     components_data[component_index][idy, :] = \
                         butter_bandpass_filter(component_data[idy, :], lowcut=low_freq, highcut=high_freq,
-                                               fs=int(1 / time_between_files) - 1, btype=filter_type_band)
+                                               fs=1 / time_between_files, btype=filter_type_band)
         else:
             critical_freq = int(1 / time_between_files) / 2 - 1
 
@@ -212,7 +215,7 @@ def create_hi_pass_viz(formatted_data_folder: Path, output_folder: Path, mesh_pa
                 # Apply butterworth bandpass or bandstop filter
                 components_data[component_index][idy, :] = \
                     butter_bandpass_filter(component_data[idy, :], lowcut=lowcut, highcut=highcut,
-                                           fs=int(1 / time_between_files) - 1, btype=filter_type_single)
+                                           fs=1 / time_between_files, btype=filter_type_single)
 
     # If amplitude is selected, calculate moving RMS amplitude for the results
     if amplitude:
@@ -584,26 +587,34 @@ def main():
     visualization_hi_pass_folder = folder / "Visualization_hi_pass"
 
     # Create output folder and filenames
-    output_file_name = f"{quantity}_mag.npz" if quantity != "strain" else f"{quantity}_11.npz"
+    output_file_name = f"{quantity}_11.npz" if quantity in ["strain", "stress"] else f"{quantity}_mag.npz"
     formatted_data_path = formatted_data_folder / output_file_name
+    dof_info_path = formatted_data_folder / "dof_info.pkl"
+    dof_info_amplitude_path = formatted_data_folder / "dof_info_amplitude.pkl"
 
     logging.info("--- Creating high-pass visualizations...")
     logging.info(f"--- Start time: {start_time}; End time: {end_time}\n")
 
+    # The times of the matrix's columns
+    input_folder = visualization_stress_strain_folder if quantity in ["strain", "stress"] else visualization_path
+    times = matrix_times(input_folder, quantity, start_time, end_time, stride)
+
     logging.info("--- Preparing data...")
     dof_info = None
     dof_info_amplitude = None
-    if formatted_data_path.exists() and quantity not in ["strain", "stress"]:
+    cache_valid = cache_matches(formatted_data_path, times) and \
+        (quantity not in ["strain", "stress"] or (dof_info_path.exists() and dof_info_amplitude_path.exists()))
+    if cache_valid:
         logging.info(f"--- Formatted data already exists at: {formatted_data_path}\n")
-    elif formatted_data_path.exists() and quantity in ["strain", "stress"]:
-        logging.info(f"--- Formatted data already exists at: {formatted_data_path}\n")
-        dof_info_path = formatted_data_folder / "dof_info.pkl"
-        with open(dof_info_path, "rb") as f:
-            dof_info = pickle.load(f)
-        dof_info_amplitude_path = formatted_data_folder / "dof_info_amplitude.pkl"
-        with open(dof_info_amplitude_path, "rb") as f:
-            dof_info_amplitude = pickle.load(f)
+        if quantity in ["strain", "stress"]:
+            with open(dof_info_path, "rb") as f:
+                dof_info = pickle.load(f)
+            with open(dof_info_amplitude_path, "rb") as f:
+                dof_info_amplitude = pickle.load(f)
     else:
+        if formatted_data_path.exists():
+            logging.info(f"--- The formatted data at {formatted_data_path} is not of the steps from {start_time} to "
+                         f"{end_time} with stride {stride}, or was made by an older release: making it again\n")
         # Determine mesh paths based on save_deg
         if save_deg == 1:
             mesh_path_solid = mesh_path_solid_sd1
@@ -618,26 +629,17 @@ def main():
             create_transformed_matrix(visualization_path, formatted_data_folder, mesh_path, case_name, start_time,
                                       end_time, quantity, fluid_domain_id, solid_domain_id, stride)
 
-    # Get the desired time between output files (reduce output frequency by "stride")
-    # time_between_output_files = time_between_input_files * stride
-    # time_between_output_files = dt * stride  # FIXME: Is it okay to use dt here instead of time_between_input_files?
-    # time_between_output_files = dt * 5  # FIXME: Is it okay to use dt here instead of time_between_input_files?
-    if quantity == "strain":
-        xdmf_file_path = visualization_stress_strain_folder / "GreenLagrangeStrain.xdmf"
-        h5_ts, time_ts, index_ts = output_file_lists(xdmf_file_path)
-        time_between_output_files = time_ts[2] - time_ts[1]
-    elif quantity == "stress":
-        xdmf_file_path = visualization_stress_strain_folder / "TrueStress.xdmf"
-        h5_ts, time_ts, index_ts = output_file_lists(xdmf_file_path)
-        time_between_output_files = time_ts[2] - time_ts[1]
-    else:
-        time_between_output_files = dt * stride
+    # The time between the matrix's columns: between the saved files, times the stride (not dt times the stride,
+    # unless every step was saved)
+    time_between_output_files = (times[-1] - times[0]) / (len(times) - 1) if len(times) > 1 else dt * stride
+    # The time of the first column, which the outputs start at
+    first_time = float(times[0])
 
     if quantity not in ["strain", "stress"]:
         logging.info("--- Creating point traces...")
         try:
             create_point_trace(str(formatted_data_folder), str(visualization_separate_domain_folder), point_ids,
-                               time_between_output_files, start_time, quantity)
+                               time_between_output_files, first_time, quantity)
         except Exception as e:
             logging.error(f"ERROR: Failed to create point traces: {e}")
 
@@ -645,21 +647,21 @@ def main():
         for low_freq, high_freq in zip(lower_freq, higher_freq):
             logging.info(f"\n--- Creating high-pass visualization {low_freq}-{high_freq} with amplitude...")
             create_hi_pass_viz(formatted_data_folder, visualization_hi_pass_folder, mesh_path,
-                               time_between_output_files, dof_info, dof_info_amplitude, start_time, quantity,
+                               time_between_output_files, dof_info, dof_info_amplitude, first_time, quantity,
                                low_freq, high_freq, amplitude=amplitude, overwrite=overwrite)
 
         # Create multiband high-pass visualizations
         if filter_type == "multiband":
             logging.info("\n--- Creating multiband high-pass visualization with amplitude...")
             create_hi_pass_viz(formatted_data_folder, visualization_hi_pass_folder, mesh_path,
-                               time_between_output_files, dof_info, dof_info_amplitude, start_time,
+                               time_between_output_files, dof_info, dof_info_amplitude, first_time,
                                quantity, lower_freq, higher_freq, amplitude=amplitude, filter_type="multiband",
                                pass_stop_list=pass_stop_list, overwrite=overwrite)
     elif quantity in ["strain", "stress"]:
         logging.info(f"--- Creating high-pass visualizations for {quantity}...")
         for i in range(len(lower_freq)):
             create_hi_pass_viz(formatted_data_folder, visualization_hi_pass_folder, mesh_path_solid,
-                               time_between_output_files, dof_info, dof_info_amplitude, start_time,
+                               time_between_output_files, dof_info, dof_info_amplitude, first_time,
                                quantity, lower_freq[i], higher_freq[i], amplitude=amplitude, overwrite=overwrite)
 
     logging.info(f"\n--- High-pass visualizations saved at: {visualization_hi_pass_folder}\n")

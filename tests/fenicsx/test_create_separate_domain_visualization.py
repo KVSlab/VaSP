@@ -4,6 +4,7 @@ import json
 
 import h5py
 import numpy as np
+import pytest
 from mpi4py import MPI
 
 from vasp.postprocessing.postprocessing_fenicsx.create_separate_domain_visualization import main
@@ -76,3 +77,18 @@ def test_time_window_and_restart(cylinder_run, shared_tmp_path, permute_points):
             for k, step in enumerate([1, 0, 2]):
                 np.testing.assert_array_equal(solid.read_point_data("displacement", k),
                                               run.read_point_data("displacement", step, rows))
+
+
+def test_missing_cell_tag(cylinder_run, shared_tmp_path):
+    """A cell tag that no cell has (a typo in parameters.json) is refused on every rank, and nothing is written."""
+    parameters = shared_tmp_path / "missing_tag.json"
+    if MPI.COMM_WORLD.rank == 0:
+        prm = json.loads((cylinder_run / "parameters.json").read_text())
+        prm["solid_materials"] = [dict(prm["solid_materials"][0], cell_tag=9)]
+        parameters.write_text(json.dumps(prm))
+    MPI.COMM_WORLD.barrier()
+    output = shared_tmp_path / "viz_missing_tag"
+    with pytest.raises(ValueError, match=r"No cells have the solid cell tags \[9\]"):
+        main(["--folder", str(cylinder_run), "--parameters", str(parameters), "--output", str(output)])
+    MPI.COMM_WORLD.barrier()
+    assert not (output / "fluid.vtkhdf").exists() and not (output / "solid.vtkhdf").exists()

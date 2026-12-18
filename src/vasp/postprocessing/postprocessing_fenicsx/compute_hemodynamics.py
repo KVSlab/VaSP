@@ -63,6 +63,15 @@ def facet_integration_entities(
     return np.column_stack([cell, local])
 
 
+def _cpp_topology(topology):
+    """The C++ topology of a topology, given as the Python wrapper or as the C++ object.
+
+    dolfinx 0.11 has no ``__eq__`` on the Python ``Topology`` wrapper, so two wrappers of one
+    topology compare unequal there; comparing the C++ objects works on every version.
+    """
+    return getattr(topology, "_cpp_object", topology)
+
+
 class InterpolateDG:
     """Interpolate an expression on a mesh into a space on a facet submesh of it.
 
@@ -77,19 +86,16 @@ class InterpolateDG:
         entity_map: dolfinx.mesh.EntityMap,
         cells: npt.NDArray[np.int32] | None = None,
     ):
-        self.V_sub = V_sub
-        self.entity_map = entity_map
-
-        assert V_sub.mesh.topology == entity_map.sub_topology
+        assert _cpp_topology(V_sub.mesh.topology) == _cpp_topology(entity_map.sub_topology)
         parent_facets = submesh_to_parent(entity_map)
         sub_facets = np.arange(len(parent_facets), dtype=np.int32)
         domains = ufl.domain.extract_domains(expr)
         assert len(domains) == 1, "Expression must be defined on a single domain"
         domain = domains[0].ufl_cargo()  # type: ignore[attr-defined]
 
-        assert domain.topology == entity_map.topology._cpp_object
+        assert _cpp_topology(domain.topology) == _cpp_topology(entity_map.topology)
         interpolation_entities = facet_integration_entities(
-            dolfinx.mesh.Topology(domain.topology), parent_facets, cells
+            dolfinx.mesh.Topology(_cpp_topology(domain.topology)), parent_facets, cells
         )
         self._interpolator = SurfaceSubmeshInterpolation(
             expr, V_sub, sub_facets, interpolation_entities
@@ -309,8 +315,9 @@ def compute_hemodynamics(
 ) -> dict[str, float]:
     """Write the WSS of each selected step and the hemodynamic indices over them, on the fluid-solid interface
     (facet tag ``fsi``, a tag or a list). The WSS is that of the deformed wall, from the velocity and the
-    displacement. ``wss.vtkhdf`` also holds the displacement of the wall, to warp it by in ParaView. Returns
-    timings [s]."""
+    displacement. ``wss.vtkhdf`` also holds the displacement of the wall, to warp it by in ParaView; with
+    ``save_wss=False`` it is not written, and one from an earlier run is removed. The indices are written at the
+    time of the last selected step. Returns timings [s]."""
     timings = {"setup": -time.perf_counter()}
     prm = read_parameters(paths.parameters)
     run = FSIOutput(paths.inputs, comm)
@@ -336,6 +343,10 @@ def compute_hemodynamics(
     wss_path = paths.output / "wss.vtkhdf"
     if save_wss:
         io4dolfinx.write_mesh(wss_path, wall, time=steps[0].time, backend="vtkhdf")
+    elif comm.rank == 0 and wss_path.exists():
+        # A stale file would look like the output of this run
+        wss_path.unlink()
+        print(f"Removed {wss_path} of an earlier run", flush=True)
     timings["setup"] += time.perf_counter()
 
     timings.update(read=0.0, wss=0.0, write=0.0)
@@ -376,7 +387,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                                                  "ECAP, TWSSG) on the fluid-solid interface.")
     add_run_arguments(parser)
     add_time_arguments(parser)
-    parser.add_argument("--no-wss", action="store_true", help="don't write the WSS of each step")
+    parser.add_argument("--no-wss", action="store_true",
+                        help="don't write wss.vtkhdf (the WSS and wall displacement of each step), and remove one "
+                             "from an earlier run")
     args = parser.parse_args(argv)
     comm = MPI.COMM_WORLD
     timings = compute_hemodynamics(resolve_run_paths(args), args.start_time, args.end_time, args.stride,

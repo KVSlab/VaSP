@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Copyright (c) 2026 Ottar Hellan, Simula Research Laboratory
 import json
-from pathlib import Path
 
 import dolfinx
 import io4dolfinx
@@ -9,8 +8,6 @@ import numpy as np
 from mpi4py import MPI
 
 from vasp.simulations_fenicsx import cylinder
-
-MESH_PATH = Path(__file__).parents[1] / "test_data" / "cylinder" / "cylinder.h5"
 
 
 def max_norm(u: dolfinx.fem.Function) -> float:
@@ -22,17 +19,17 @@ def max_norm(u: dolfinx.fem.Function) -> float:
     return MPI.COMM_WORLD.allreduce(local, op=MPI.MAX)
 
 
-def test_cylinder_placeholder(shared_tmp_path):
-    """Run the cylinder for the time steps of the post-processing tests and check the output."""
+def test_cylinder_placeholder(cylinder_run):
+    """Check the output of the cylinder for the time steps of the post-processing tests (the cylinder_run
+    fixture)."""
     comm = MPI.COMM_WORLD
-    cylinder.solve(MESH_PATH, shared_tmp_path, comm=comm, verbose=False, T=0.002, theta=0.51)
-    output = shared_tmp_path / "fsi.vtkhdf"
+    output = cylinder_run / "fsi.vtkhdf"
 
     # As turtleFSI, the time loop takes one step past T, and no step is written at t = 0
     times = io4dolfinx.read_timestamps(output, comm, "velocity", backend="vtkhdf")
     np.testing.assert_allclose(times, [0.001, 0.002, 0.003])
 
-    parameters = json.loads((shared_tmp_path / "parameters.json").read_text())
+    parameters = json.loads((cylinder_run / "parameters.json").read_text())
     assert parameters == cylinder.run_parameters(cylinder.cylinder_parameters())
     assert parameters["mu_f"] == 3.5e-3 and parameters["cell_tags"] == {"fluid": 1, "solid": 2}
     assert parameters["facet_tags"]["fsi"] == 22
@@ -64,7 +61,7 @@ def test_cylinder_placeholder(shared_tmp_path):
     assert np.all(p.x.array[np.setdiff1d(solid, fluid)] == 0.0)
 
     # Regression values of this solver. They agree with turtleFSI's to a relative 1e-3, the difference coming
-    # from its Newton solver (see the cylinder module); converged tightly the two agree to 1e-10.
+    # from its Newton solver (see the cylinder module); converged tightly the two agree to 1e-12.
     np.testing.assert_allclose(max_norm(d), 8.907610991772582e-08, rtol=1e-6)
     np.testing.assert_allclose(max_norm(v), 0.0016459539822302391, rtol=1e-6)
     np.testing.assert_allclose(max_norm(p), 0.9181499921621777, rtol=1e-6)

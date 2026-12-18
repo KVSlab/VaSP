@@ -58,7 +58,7 @@ Here, $r$ and $t$ denote the cylindrical coordinates and time, respectively, and
     Q(t) = \sum_{n=0}^{N}C_n e^{in\omega t}
 ```
 
-In `VaSP`, the coefficients $C_n$ are obtained from the internal carotid arteries of older adults {cite}`Hoi2010`, located at `src/vasp/simulations/FC_MCA10`
+In `VaSP`, the coefficients $C_n$ are obtained from the internal carotid arteries of older adults {cite}`Hoi2010`, located at `src/vasp/simulations/FC_MCA_10`
 
 In the `aneurysm.py` file, we define the Womersley velocity profile through `VaMPy` as follows:
 
