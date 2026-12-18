@@ -121,7 +121,7 @@ def wall_shear_stress(sigma: ufl.core.expr.Expr, n: ufl.core.expr.Expr) -> ufl.c
 
 
 class Stress:
-    """Wall shear stress of a velocity field, as one value per facet of a facet submesh of its mesh (DG0).
+    """Wall shear stress of a velocity field, in a discontinuous vector space on a facet submesh of its mesh.
 
     See :py:func:`wall_shear_stress`. Since the pressure does not contribute, only the viscous
     part of the Cauchy stress is used. With a displacement ``d`` of the mesh (the ALE displacement
@@ -129,15 +129,17 @@ class Stress:
     the velocity gradient is ``grad(u) F^-1`` and the normal is ``F^-T N / |F^-T N|`` (Nanson's
     formula), where ``N`` is the normal of the undeformed facet. Without ``d``, the undeformed wall
     is used. The expression is compiled once, and every call evaluates it at the current values of
-    ``u`` and ``d`` at the midpoint of each facet, without a projection.
+    ``u`` and ``d`` at the interpolation points of ``V_sub`` on each facet, without a projection.
 
-    The midpoint value is the facet average where the wall shear stress is linear on the facet: for
-    P2 velocity on the undeformed, straight-sided wall. On the deformed wall, ``F^-1`` makes it
-    nonlinear, and the midpoint value approximates the average.
+    The space must be discontinuous, since the wall shear stress jumps between facets: a dof shared
+    by two facets would get the value of either. In DG0, the value is that at the facet midpoint,
+    which is the facet average where the wall shear stress is linear on the facet: for P2 velocity
+    on the undeformed, straight-sided wall, which DG1 then holds exactly. On the deformed wall,
+    ``F^-1`` makes it nonlinear, and the midpoint value approximates the average.
 
     Args:
         u: Velocity field on the parent mesh
-        V_sub: Vector DG0 space on the facet submesh to evaluate the wall shear stress in
+        V_sub: Discontinuous vector space on the facet submesh to evaluate the wall shear stress in
         mu_f: Dynamic viscosity
         entity_map: Entity map from :py:func:`dolfinx.mesh.create_submesh` relating the submesh
             of ``V_sub`` to the mesh of ``u``
@@ -154,9 +156,11 @@ class Stress:
         cells: npt.NDArray[np.int32] | None = None,
         d: dolfinx.fem.Function | None = None,
     ):
-        element = V_sub.ufl_element()
-        if element.embedded_superdegree != 0 or len(V_sub.value_shape) != 1:
-            raise ValueError("The wall shear stress is evaluated in a vector DG0 space only")
+        if len(V_sub.value_shape) != 1:
+            raise ValueError("The wall shear stress is evaluated in a vector space")
+        # Dofs on the closure of a facet of a submesh cell are shared with its neighbour
+        if len(V_sub.dofmap.dof_layout.entity_closure_dofs(V_sub.mesh.topology.dim - 1, 0)) > 0:
+            raise ValueError("The wall shear stress is evaluated in a discontinuous space")
         N = ufl.FacetNormal(u.function_space.mesh)
         if d is None:
             grad_u, n = ufl.grad(u), N

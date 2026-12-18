@@ -103,7 +103,9 @@ The wall is the fluid–solid interface: the facets tagged `fsi` in `parameters.
 At each selected step, the wall shear stress is the tangential part of the viscous traction of the velocity,
 evaluated on the fluid side of each wall triangle at its midpoint (a DG0 vector field on the wall). It is
 interpolated directly onto the wall, with no projection and no linear solve. The pressure is left out, since it
-only adds to the normal traction.
+only adds to the normal traction. From Python, the `Stress` class of
+`vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics` evaluates the WSS in any discontinuous vector
+space on the wall, such as DG1; the tool uses DG0, which it writes as cell data.
 
 The wall is the deformed one, at the displacement $\mathbf{d}$ of the step. With
 $\mathbf{F} = \mathbf{I} + \nabla \mathbf{d}$, the velocity gradient on the deformed wall is
