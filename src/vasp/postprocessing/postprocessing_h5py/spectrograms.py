@@ -22,7 +22,7 @@ from scipy.io import wavfile
 
 from vasp.postprocessing.postprocessing_h5py.chroma_filters import normalize, chroma_filterbank
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    cache_matches, matrix_times, read_npz_rows, get_wss_coords, get_coords, get_interface_ids, \
+    cache_matches, matrix_times, read_npz_rows, get_wss_coords, get_coords, \
     get_domain_ids_specified_region, get_sampling_constants
 from vasp.postprocessing.postprocessing_common import get_domain_ids
 
@@ -231,44 +231,35 @@ def read_spectrogram_data(folder: Union[str, Path], mesh_path: Union[str, Path],
     else:
         coords = get_coords(mesh_path)
 
-    if sampling_region == "sphere":
-        # We want to find the points in the sac, so we use a sphere to roughly define the sac.
-        x_sphere, y_sphere, z_sphere, r_sphere = fsi_region
-        sac_center = np.array([x_sphere, y_sphere, z_sphere])
-        # Get solid and fluid ID's
-        fluid_ids, solid_ids, all_ids = get_domain_ids(mesh_path, fluid_domain_id, solid_domain_id)
-        interface_ids = get_interface_ids(mesh_path, fluid_domain_id, solid_domain_id)
-        sphere_ids = find_points_in_sphere(sac_center, r_sphere, coords)
+    if sampling_region in {"sphere", "box"}:
+        if sampling_region == "sphere":
+            # We want to find the points in the sac, so we use a sphere to roughly define the sac.
+            x_sphere, y_sphere, z_sphere, r_sphere = fsi_region
+            shape_ids = find_points_in_sphere(np.array([x_sphere, y_sphere, z_sphere]), r_sphere, coords)
+        else:
+            x_min, x_max, y_min, y_max, z_min, z_max = fsi_region
+            shape_ids = find_points_in_box(x_min, x_max, y_min, y_max, z_min, z_max, coords)
 
-        # Get nodes in sac only
-        all_ids = np.intersect1d(sphere_ids, all_ids)
-        fluid_ids = np.intersect1d(sphere_ids, fluid_ids)
-        solid_ids = np.intersect1d(sphere_ids, solid_ids)
-        interface_ids = np.intersect1d(sphere_ids, interface_ids)
+        # The fluid, solid and interface nodes in the sphere or box. Not for wss, whose samples are the wall
+        # vertices in it, not nodes of the volume mesh.
+        if quantity != "wss":
+            fluid_ids, solid_ids, _ = get_domain_ids(mesh_path, fluid_domain_id, solid_domain_id)
+            fluid_ids = np.intersect1d(shape_ids, fluid_ids)
+            solid_ids = np.intersect1d(shape_ids, solid_ids)
+            interface_ids = np.intersect1d(fluid_ids, solid_ids)
     elif sampling_region == "domain":
         # To use this option, input a mesh with domain markers and indicate which domain represents the desired fluid
         # region for the spectrogram (fluid_sampling_domain_id) and which domain represents the desired solid region
         # (solid_sampling_domain_id).
-        fluid_ids, solid_ids, all_ids = \
+        fluid_ids, solid_ids, _ = \
             get_domain_ids_specified_region(mesh_path, fluid_sampling_domain_id, solid_sampling_domain_id)
         interface_ids = np.intersect1d(fluid_ids, solid_ids)
-    elif sampling_region == "box":
-        x_min, x_max, y_min, y_max, z_min, z_max = fsi_region
-        fluid_ids, solid_ids, all_ids = get_domain_ids(mesh_path, fluid_domain_id, solid_domain_id)
-        interface_ids = get_interface_ids(mesh_path, fluid_domain_id, solid_domain_id)
-        box_ids = find_points_in_box(x_min, x_max, y_min, y_max, z_min, z_max, coords)
-
-        # Get nodes in box only
-        all_ids = np.intersect1d(box_ids, all_ids)
-        fluid_ids = np.intersect1d(box_ids, fluid_ids)
-        solid_ids = np.intersect1d(box_ids, solid_ids)
-        interface_ids = np.intersect1d(box_ids, interface_ids)
     else:
         raise ValueError(f"Invalid sampling method '{sampling_region}'. Please specify 'sphere', 'domain' or 'box'.")
 
     if quantity == "wss":
         # The wall vertices in the sphere or box (the input df only includes the wall)
-        region_ids = sphere_ids if sampling_region == "sphere" else box_ids
+        region_ids = shape_ids
     elif interface_only:
         # Use only the interface IDs
         region_ids = interface_ids

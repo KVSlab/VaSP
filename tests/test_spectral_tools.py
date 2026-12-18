@@ -18,7 +18,7 @@ import pytest
 from vasp.postprocessing.postprocessing_common import get_domain_ids, output_file_lists
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
     create_xdmf_file, get_sampling_constants, get_wss_coords, read_npz_rows
-from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum
+from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum, spectrograms
 from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass, filter_time_data, \
     find_points_in_sphere, get_psd, get_spectrogram, read_spectrogram_data, shift_bit_length
 
@@ -189,6 +189,12 @@ def test_create_spectrum_of_wss_peaks_at_the_frequency(wss_run, monkeypatch):
               "0", "0.0006")
     csv, = (wss_run / "Spectrograms").glob("wss_*psd*.csv")
     assert peak_frequency(csv) == pytest.approx(FREQUENCY["wss"], abs=0.1)
+    # The wall vertices in a box; the volume mesh's domains are not read
+    monkeypatch.setattr(spectrograms, "get_domain_ids", None)
+    _, df, *_ = _sample(wss_run, quantity="wss", component="mag", sampling_region="box", n_samples=10,
+                        fsi_region=[-4e-4, 4e-4, -4e-4, 4e-4, -6e-4, 6e-4])
+    coords = get_wss_coords(wss_run / "Hemodynamic_indices")[df.index]
+    assert len(df) == 10 and np.all(np.abs(coords) < [4e-4, 4e-4, 6e-4])
     # Only the wall vertices in the sphere are sampled, and the volume mesh's domains say nothing about the wall
     with pytest.raises(ValueError, match="sphere or a box"):
         _sample(wss_run, quantity="wss", component="mag", sampling_region="domain")
