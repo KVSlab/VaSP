@@ -6,6 +6,41 @@ VaSP is being ported from legacy FEniCS (`dolfin` 2019.1) to FEniCSx (`dolfinx` 
 named `vaspx-*`, so that they can be installed next to the legacy `vasp-*` tools while the port is in progress.
 They need `dolfinx`, `scifem`, `fenicsx_compat` and `io4dolfinx`; the tools that only use `h5py` say so.
 
+## The mesh
+
+The FEniCSx input mesh is one XDMF file, `<mesh>_tagged.xdmf` with its data in `<mesh>_tagged.h5`, in the layout
+that dolfinx's `XDMFFile.write_mesh` and `write_meshtags` write: the grid `mesh` and the meshtags `cell_tags`
+(fluid and solid domains) and `facet_tags` (boundaries). The tag values are those of the legacy `mesh.h5`, and
+facets marked 0 there are left out. Read it with
+
+```python
+from mpi4py import MPI
+import dolfinx
+
+with dolfinx.io.XDMFFile(MPI.COMM_WORLD, "my_mesh_tagged.xdmf", "r") as xdmf:
+    mesh = xdmf.read_mesh(name="mesh")
+    mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
+    cell_tags = xdmf.read_meshtags(mesh, name="cell_tags")
+    facet_tags = xdmf.read_meshtags(mesh, name="facet_tags")
+```
+
+The points and cells are in the order of `mesh.h5`, so `mesh.geometry.input_global_indices` and
+`mesh.topology.original_cell_index` are the legacy vertex and cell numbers.
+
+`vasp-generate-mesh` writes this file next to `my_mesh.h5` (see [Pre-processing](preprocess.md)). For a mesh
+made before that, convert the legacy `mesh.h5` with
+
+``` console
+vaspx-convert-mesh my_mesh.h5                # writes my_mesh_tagged.xdmf and my_mesh_tagged.h5
+vaspx-convert-mesh my_mesh.h5 out/mesh.xdmf  # or another name
+```
+
+It takes any cell type of legacy dolfin (intervals, triangles, quadrilaterals, tetrahedra, hexahedra), as named in
+the file. It needs only `h5py`, so it also runs in the legacy environment. The output is never named `my_mesh.xdmf`,
+because its data would then go to `my_mesh.h5`, the input. A mesh without `domains` and `boundaries`, such as
+the `*_fluid_only.h5` of `vasp-separate-mesh`, is refused. It runs serially: under `mpirun` with more than one
+process it stops, since every process would write the same files.
+
 ## The run folder
 
 The simulation stage is outside VaSP: the FEniCSx tools read a run folder in a fixed format, whatever solver

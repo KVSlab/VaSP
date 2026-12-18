@@ -1,6 +1,7 @@
 import subprocess
 import pytest
 from pathlib import Path
+import h5py
 import numpy as np
 
 import vtk
@@ -74,6 +75,7 @@ def run_pre_processing_with_common_input(model_path, common_input):
     mesh_path_hdf5 = model_path.with_suffix(".h5")
     assert mesh_path_vtu.is_file(), f"VTU mesh file not found at {mesh_path_vtu}"
     assert mesh_path_hdf5.is_file(), f"HDF5 mesh file not found at {mesh_path_hdf5}"
+    assert_tagged_xdmf(mesh_path_hdf5)
 
     # Check that mesh files are not empty
     mesh_vtu = read_polydata(str(mesh_path_vtu))
@@ -85,6 +87,20 @@ def run_pre_processing_with_common_input(model_path, common_input):
         print(f"Error reading HDF5 mesh: {e}")
 
     return model_path, mesh_vtu, mesh_hdf5
+
+
+def assert_tagged_xdmf(mesh_path_hdf5):
+    """
+    Assert that the XDMF mesh with cell_tags and facet_tags is written and has the mesh and tags of mesh.h5.
+    """
+    xdmf_path = mesh_path_hdf5.with_name(mesh_path_hdf5.stem + "_tagged.xdmf")
+    assert xdmf_path.is_file(), f"Tagged XDMF mesh file not found at {xdmf_path}"
+    with h5py.File(mesh_path_hdf5, "r") as legacy, h5py.File(xdmf_path.with_suffix(".h5"), "r") as tagged:
+        assert np.array_equal(tagged["Mesh/mesh/geometry"][:], legacy["mesh/coordinates"][:])
+        assert np.array_equal(tagged["Mesh/mesh/topology"][:], legacy["mesh/topology"][:])
+        assert np.array_equal(tagged["MeshTags/cell_tags/Values"][:, 0], legacy["domains/values"][:])
+        boundaries = legacy["boundaries/values"][:]
+        assert np.array_equal(tagged["MeshTags/facet_tags/Values"][:, 0], boundaries[boundaries != 0])
 
 
 def assert_mesh_sizes(mesh_vtu, mesh_hdf5, expected_num_points, expected_num_cells):
