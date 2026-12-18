@@ -17,7 +17,7 @@ import pytest
 
 from vasp.postprocessing.postprocessing_common import get_domain_ids, output_file_lists
 from vasp.postprocessing.postprocessing_h5py.postprocessing_h5py_common import create_transformed_matrix, \
-    create_xdmf_file, get_sampling_constants, get_wss_coords, read_npz_rows
+    cache_matches, create_xdmf_file, get_sampling_constants, get_wss_coords, matrix_times, read_npz_rows
 from vasp.postprocessing.postprocessing_h5py import create_spectrograms_chromagrams, create_spectrum, spectrograms
 from vasp.postprocessing.postprocessing_h5py.spectrograms import butter_bandpass, filter_time_data, \
     find_points_in_sphere, get_psd, get_spectrogram, read_spectrogram_data, shift_bit_length
@@ -392,3 +392,60 @@ def test_point_list_has_a_cache_of_its_own(legacy_run, tmp_path):
     points_cache = legacy_run / "npz_0.0s_to_0.1s_stride_1_save_deg_1_points" / "v_x.npz"
     np.testing.assert_array_equal(np.load(points_cache)["ids"], sorted(points))
     np.testing.assert_array_equal(np.load(region_cache)["ids"], region_ids)
+
+
+TENSOR = np.array([[11.0, 12.0, 13.0], [21.0, 22.0, 23.0], [31.0, 32.0, 33.0]])
+NUM_STRESS_STEPS = 30
+
+
+def stress_shape(t: float) -> float:
+    return 2 + np.sin(2 * np.pi * FREQUENCY["d"] * t)
+
+
+def write_stress_strain(folder: Path, num_steps: int) -> None:
+    """StressStrain/ as vasp-compute-stress writes it: DG1 tensors and scalars, here TENSOR and 1 times
+    stress_shape(t), uniform in space."""
+    dolfin = pytest.importorskip("dolfin")
+    mesh = dolfin.Mesh()
+    with dolfin.HDF5File(dolfin.MPI.comm_world, str(folder / "Mesh" / "mesh.h5"), "r") as f:
+        f.read(mesh, "mesh", False)
+    shape = "(2 + sin(2*pi*f*t))"
+    tensor = dolfin.Expression(tuple(tuple(f"{c}*{shape}" for c in row) for row in TENSOR), f=FREQUENCY["d"], t=0.0,
+                               degree=0)
+    scalar = dolfin.Expression(shape, f=FREQUENCY["d"], t=0.0, degree=0)
+    functions = {"TrueStress": (dolfin.TensorFunctionSpace(mesh, "DG", 1), tensor),
+                 "GreenLagrangeStrain": (dolfin.TensorFunctionSpace(mesh, "DG", 1), tensor),
+                 "MaxPrincipalStrain": (dolfin.FunctionSpace(mesh, "DG", 1), scalar)}
+    (folder / "StressStrain").mkdir()
+    for name, (space, expression) in functions.items():
+        function = dolfin.Function(space)
+        with dolfin.XDMFFile(dolfin.MPI.comm_world, str(folder / "StressStrain" / f"{name}.xdmf")) as xdmf:
+            for k in range(num_steps):
+                expression.t = (k + 1) * DT
+                function.interpolate(expression)
+                xdmf.write_checkpoint(function, name, expression.t, dolfin.XDMFFile.Encoding.HDF5, append=k > 0)
+
+
+@pytest.mark.parametrize("quantity", ["stress", "strain", "mps"])
+def test_stress_strain_matrix_holds_every_step(legacy_run, tmp_path, quantity):
+    """The matrices vasp-create-hi-pass-viz makes of vasp-compute-stress's output hold the components of each DG1
+    node at every step of the window, the file's last step included."""
+    write_stress_strain(legacy_run, NUM_STRESS_STEPS)
+    folder = legacy_run / "StressStrain"
+    _, dof_info, dof_info_amplitude = create_transformed_matrix(folder, tmp_path, legacy_run / "Mesh" / "mesh.h5",
+                                                                "case", 0.0, 1.0, quantity, 1, 2)
+    times = DT * np.arange(1, NUM_STRESS_STEPS + 1)
+    np.testing.assert_allclose(matrix_times(folder, quantity, 0.0, 1.0), times, rtol=1e-12)
+    num_cells = len(h5py.File(legacy_run / "Mesh" / "mesh.h5")["mesh/topology"])
+    if quantity == "mps":
+        expected = {"mag": 1.0}
+    else:
+        expected = {name: TENSOR[int(name[0]) - 1, int(name[1]) - 1] for name in ["11", "12", "22", "23", "33", "31"]}
+        assert dof_info is not None and dof_info_amplitude is not None
+    for name, value in expected.items():
+        path = tmp_path / f"{quantity}_{name}.npz"
+        assert cache_matches(path, times)
+        with np.load(path) as data:
+            assert data["component"].shape == (4 * num_cells, NUM_STRESS_STEPS)
+            np.testing.assert_allclose(data["component"], value * stress_shape(times) * np.ones((4 * num_cells, 1)),
+                                       rtol=1e-12)

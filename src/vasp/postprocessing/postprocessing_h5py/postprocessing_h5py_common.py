@@ -290,7 +290,8 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         ids (np.ndarray, optional): Node IDs to make the matrix for, e.g. a sampling region; sorted and deduplicated
             first. Row i of each file's ``component`` belongs to node ``ids[i]``, stored as ``ids``. By default:
             every node of the mesh at ``mesh_path`` for d, v and p, every wall vertex for wss, and every row of the
-            data for mps. The wss matrix holds the magnitude of the WSS at each wall vertex of WSS.h5.
+            data for mps (the DG1 dofs of MaxPrincipalStrain, as vasp-compute-stress writes it). The wss matrix
+            holds the magnitude of the WSS at each wall vertex of WSS.h5.
             Not supported for stress and strain, whose rows are the DG1 nodes of a tensor (one per cell corner, in
             dof order); their files have no ``ids``.
 
@@ -341,6 +342,7 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     # Define a dictionary with format strings for array names
     quantity_to_array = {
         "wss": "WSS/WSS_{}/vector",
+        "mps": "MaxPrincipalStrain/MaxPrincipalStrain_{}/vector",
         "stress": "TrueStress/TrueStress_{}/vector",
         "strain": "GreenLagrangeStrain/GreenLagrangeStrain_{}/vector",
     }
