@@ -19,11 +19,12 @@ from vasp.postprocessing.postprocessing_fenicsx.compute_hemodynamics import (
 )
 
 
-def _unit_cube_boundary(cell_type: dolfinx.mesh.CellType, N: int = 4):
+def _unit_cube_boundary(cell_type: dolfinx.mesh.CellType, N: int = 4, partitioner=None):
     """A unit cube, its exterior facets as a submesh, and the submesh's entity map."""
     from mpi4py import MPI
 
-    domain = dolfinx.mesh.create_unit_cube(MPI.COMM_WORLD, N, N, N, cell_type=cell_type)
+    domain = dolfinx.mesh.create_unit_cube(MPI.COMM_WORLD, N, N, N, cell_type=cell_type,
+                                           partitioner=partitioner)
     fdim = domain.topology.dim - 1
     domain.topology.create_connectivity(fdim, fdim + 1)
     facets = dolfinx.mesh.exterior_facet_indices(domain.topology)
@@ -76,6 +77,28 @@ def test_interpolate_dg_reproduces_polynomial():
         u_exact = dolfinx.fem.Function(V_sub)
         u_exact.interpolate(f)
         np.testing.assert_allclose(u_sub.x.array, u_exact.x.array, atol=1e-12)
+
+
+def test_stress_with_all_cells_on_one_rank():
+    """The wall shear stress is also computed where ranks have no cells: all but rank 0 here."""
+    from mpi4py import MPI
+
+    comm = MPI.COMM_WORLD
+    for cell_type, cells_per_cube in zip(_CELL_TYPES, (6, 1)):
+        num_cells = cells_per_cube if comm.rank == 0 else 0
+
+        def all_on_rank_0(*args, **kwargs):  # the arguments depend on the dolfinx version
+            # The cells of a single cube are made on rank 0
+            return dolfinx.graph.adjacencylist(np.zeros((num_cells, 1), dtype=np.int32))
+
+        domain, submesh, entity_map = _unit_cube_boundary(cell_type, 1, all_on_rank_0 if comm.size > 1 else None)
+        assert domain.topology.index_map(3).size_local == num_cells
+        u = dolfinx.fem.Function(dolfinx.fem.functionspace(domain, ("Lagrange", 2, (3,))))
+        u.interpolate(lambda x: (x[2], 0 * x[0], 0 * x[0]))  # shear flow: |WSS| = mu on z = 0, 1 and x = 0, 1
+        tau = Stress(u, dolfinx.fem.functionspace(submesh, ("DG", 0, (3,))), 3.5, entity_map)()
+        normals = _unit_cube_outward_normal(submesh)
+        expected = -3.5 * normals[:, [2, 1, 0]] * [1, 0, 1]
+        np.testing.assert_allclose(_cell_values(tau)[:, 0], expected, atol=1e-12)
 
 
 @pytest.mark.parametrize("degree", [0, 1])

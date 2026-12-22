@@ -183,7 +183,9 @@ def _read(dataset: h5py.Dataset, offset: int, num: int,
             values = dataset[offset + unique][inverse]
         else:
             values = dataset[offset + lo:offset + hi][rows - lo]
-    return values.reshape(len(values), -1)
+    # Not reshape(len(values), -1): numpy cannot infer the -1 of an empty array, which a rank that owns none of the
+    # nodes (e.g. no solid) reads
+    return values.reshape(len(values), int(np.prod(dataset.shape[1:], dtype=int)))
 
 
 @dataclass(frozen=True)
