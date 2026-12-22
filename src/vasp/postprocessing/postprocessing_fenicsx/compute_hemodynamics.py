@@ -25,7 +25,7 @@ from vasp.postprocessing.postprocessing_fenicsx.fsi_output import FSIOutput
 
 
 def facet_integration_entities(
-    topology: dolfinx.mesh.Topology,
+    mesh: dolfinx.mesh.Mesh,
     facets: npt.NDArray[np.int32],
     cells: npt.NDArray[np.int32] | None = None,
 ) -> npt.NDArray[np.int32]:
@@ -34,6 +34,7 @@ def facet_integration_entities(
     The cell is the facet's only cell, or with ``cells`` given, its cell among ``cells``, which is needed
     for interior facets such as a fluid-solid interface.
     """
+    topology = mesh.topology
     tdim = topology.dim
     topology.create_connectivity(tdim - 1, tdim)
     topology.create_connectivity(tdim, tdim - 1)
@@ -57,7 +58,8 @@ def facet_integration_entities(
         raise ValueError("Facets with no allowed cell")
     cell = np.where(in0, c0, c1).astype(np.int32)
 
-    facets_per_cell = c2f.offsets[1] - c2f.offsets[0]
+    # From the cell type, since a rank may have no cells to count the facets of
+    facets_per_cell = mesh.ufl_cell().num_facets
     cell_facets = c2f.array.reshape(-1, facets_per_cell)[cell]
     local = np.argmax(cell_facets == facets[:, None], axis=1).astype(np.int32)
     return np.column_stack([cell, local])
@@ -91,11 +93,12 @@ class InterpolateDG:
         sub_facets = np.arange(len(parent_facets), dtype=np.int32)
         domains = ufl.domain.extract_domains(expr)
         assert len(domains) == 1, "Expression must be defined on a single domain"
-        domain = domains[0].ufl_cargo()  # type: ignore[attr-defined]
+        assert isinstance(domains[0], ufl.Mesh)
+        domain = domains[0].ufl_cargo()
 
         assert _cpp_topology(domain.topology) == _cpp_topology(entity_map.topology)
         interpolation_entities = facet_integration_entities(
-            dolfinx.mesh.Topology(_cpp_topology(domain.topology)), parent_facets, cells
+            dolfinx.mesh.Mesh(domain, domains[0]), parent_facets, cells
         )
         self._interpolator = SurfaceSubmeshInterpolation(
             expr, V_sub, sub_facets, interpolation_entities

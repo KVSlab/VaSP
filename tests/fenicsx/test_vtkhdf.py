@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from mpi4py import MPI
 
-from vasp.postprocessing.vtkhdf import Step, VTKHDFFile, match_points, select_steps, time_series
+from vasp.postprocessing.vtkhdf import Step, VTKHDFFile, _read, match_points, select_steps, time_series
 
 
 def test_read_point_data_as_io4dolfinx(cylinder_run):
@@ -32,6 +32,19 @@ def test_read_point_data_as_io4dolfinx(cylinder_run):
         offsets, connectivity, types = f.cells()
         assert np.all(types == 71) and np.all(np.diff(offsets) == 10)  # VTK_LAGRANGE_TETRAHEDRON of degree 2
         assert len(connectivity) == offsets[-1] - offsets[0]
+
+
+def test_read_no_rows(shared_tmp_path):
+    """No rows, as a rank without any node of the solid asks for, give an empty array with the field's number of
+    components, as does a step without points."""
+    path = shared_tmp_path / f"empty_{MPI.COMM_WORLD.rank}.h5"
+    with h5py.File(path, "w") as f:
+        for shape, components in (((4,), 1), ((4, 1), 1), ((4, 3), 3), ((4, 3, 3), 9)):
+            dataset = f.create_dataset(f"u{len(shape)}_{components}", data=np.ones(shape))
+            assert _read(dataset, 0, 4, np.array([], dtype=np.int64)).shape == (0, components)
+            assert _read(dataset, 0, 0, None).shape == (0, components)
+            assert _read(dataset, 0, 4, np.array([2, 0])).shape == (2, components)
+            assert _read(dataset, 0, 4, None).shape == (4, components)
 
 
 def test_match_points_across_files(cylinder_run, shared_tmp_path, permute_points):
