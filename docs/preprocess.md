@@ -11,6 +11,7 @@ vasp-generate-mesh --input-model /[some_path]/my_mesh.vtp
 which should produce the following files in the same folder as `my_mesh.vtp`
 
   * `my_mesh.h5`: input mesh for FSI simulation</li>
+  * `my_mesh_tagged.xdmf/h5`: the same mesh as one XDMF file with the meshtags `cell_tags` (domains) and `facet_tags` (boundaries, without the facets marked 0), the input mesh of the FEniCSx tools (see [FEniCSx post-processing](fenicsx.md)). Unlike `my_mesh.h5`, it opens in Paraview. Written with the default `--mesh-format hdf5`</li>
   * `my_mesh.vtu`: default output mesh file from VMTK</li>
   * `my_mesh.xml` or `my_mesh.xml.gz` (compressed or not): FEniCS compatible version of the mesh, not used in VaSP</li>
   * `my_mesh_edge_length.h5/xmdf`: averaged edge length for each cells. This can be used to check the quality of the mesh</li>

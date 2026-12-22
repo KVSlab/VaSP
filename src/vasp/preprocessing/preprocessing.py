@@ -25,6 +25,7 @@ from vampy.automatedPreprocessing.simulate import run_simulation
 from vampy.automatedPreprocessing.visualize import visualize_model
 from vampy.simulation.simulation_common import print_mesh_information
 
+from vasp.preprocessing.convert_mesh import convert_mesh, default_xdmf_path
 from vasp.preprocessing.preprocessing_common import generate_mesh, distance_to_spheres_solid_thickness, \
     dist_sphere_spheres, convert_xml_mesh_to_hdf5, convert_vtu_mesh_to_xdmf, edge_length_evaluator, \
     check_flatten_boundary, map_thickness_to_mesh, update_entity_ids_by_thickness
@@ -137,6 +138,7 @@ def run_pre_processing(input_model, verbose_print, smoothing_method, smoothing_f
     file_name_vtu_mesh = base_path.with_suffix(".vtu")
     file_name_hdf5_mesh = base_path.with_suffix(".h5")
     file_name_xdmf_mesh = base_path.with_suffix(".xdmf")
+    file_name_tagged_xdmf_mesh = default_xdmf_path(file_name_hdf5_mesh)
     file_name_edge_length_xdmf = base_path.with_name(base_path.name + "_edge_length.xdmf")
     region_centerlines = None
 
@@ -150,6 +152,7 @@ def run_pre_processing(input_model, verbose_print, smoothing_method, smoothing_f
             file_name_voronoi, file_name_voronoi_smooth, file_name_voronoi_surface, file_name_surface_smooth,
             file_name_model_flow_ext, file_name_clipped_model, file_name_flow_centerlines, file_name_surface_name,
             file_name_xml_mesh, file_name_vtu_mesh, file_name_hdf5_mesh, file_name_xdmf_mesh,
+            file_name_tagged_xdmf_mesh, file_name_tagged_xdmf_mesh.with_suffix(".h5"),
         ]
         for file_path in files_to_remove:
             if file_path.exists():
@@ -579,6 +582,10 @@ def run_pre_processing(input_model, verbose_print, smoothing_method, smoothing_f
         # NOTE: stdev threshold is currently hardcoded, not sure if this should be a command line argument
         print("--- Flattening the inlet/outlet if needed\n")
         check_flatten_boundary(num_inlets_outlets, file_name_hdf5_mesh, threshold_stdev=0.001)
+
+        # The FEniCSx input mesh
+        print("--- Converting HDF5 mesh to XDMF with cell_tags and facet_tags\n")
+        convert_mesh(file_name_hdf5_mesh, file_name_tagged_xdmf_mesh)
 
         # Evaluate edge length for inspection
         print("--- Evaluating edge length\n")
