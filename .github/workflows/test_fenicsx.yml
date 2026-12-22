@@ -44,7 +44,7 @@ jobs:
           python3 -m pip install pytest
 
       - name: Run tests in serial
-        run: python3 -m pytest -o addopts="" tests/fenicsx
+        run: python3 -m pytest -o addopts="" tests/fenicsx tests/test_fsi_run.py
 
       - name: Run tests on 2 ranks
         run: mpiexec -n 2 python3 -m pytest -o addopts="" tests/fenicsx
