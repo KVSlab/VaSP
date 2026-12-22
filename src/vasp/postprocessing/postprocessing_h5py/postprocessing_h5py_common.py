@@ -10,7 +10,7 @@ This file contains helper functions for creating visualizations outside of FEniC
 import os
 import logging
 from pathlib import Path
-from typing import Tuple, Union, List, Optional
+from typing import Tuple, Union, List, Optional, Sequence
 import pickle
 
 import h5py
@@ -21,8 +21,19 @@ from tqdm import tqdm
 from scipy import signal
 import matplotlib.pyplot as plt
 
-from vasp.postprocessing.postprocessing_common import get_domain_ids, output_file_lists, \
-    read_parameters_from_file
+from vasp.postprocessing.postprocessing_common import get_domain_ids, output_file_lists
+
+
+# The file create_transformed_matrix reads each quantity from
+MATRIX_XDMF_FILES = {
+    'd': 'displacement.xdmf',
+    'v': 'velocity.xdmf',
+    'p': 'pressure.xdmf',
+    'wss': 'WSS.xdmf',
+    'mps': 'MaxPrincipalStrain.xdmf',
+    'strain': 'GreenLagrangeStrain.xdmf',
+    'stress': 'TrueStress.xdmf'
+}
 
 
 def get_coords(mesh_path: Union[str, Path]) -> np.ndarray:
@@ -40,20 +51,73 @@ def get_coords(mesh_path: Union[str, Path]) -> np.ndarray:
     return coords
 
 
-def get_surface_topology_coords(out_file: Union[str, Path]) -> tuple:
+def get_wss_coords(folder: Union[str, Path]) -> np.ndarray:
+    """The wall vertex coordinates of the WSS that vasp-compute-hemo writes to ``folder``/WSS.xdmf."""
+    folder = Path(folder)
+    h5_files, _, indices = output_file_lists(folder / "WSS.xdmf")
+    with h5py.File(folder / h5_files[0], "r") as f:
+        return f[f"WSS/WSS_{indices[0]}/mesh/geometry"][:]
+
+
+def read_wss_wall(group: h5py.Group) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Get surface topology and coordinates from an output file.
+    The dof map of a step of vasp-compute-hemo's WSS, a DG1 vector function on the fluid mesh's boundary.
 
     Args:
-        out_file (str or Path): Path to the output file.
+        group (h5py.Group): The step's group, e.g. ``WSS/WSS_0``.
 
     Returns:
-        tuple: Tuple containing the surface topology and coordinates.
+        Tuple[np.ndarray, np.ndarray]: The dofs of each cell node, shape (cells, nodes, 3), and the wall vertex of
+            each cell node, shape (cells, nodes).
     """
-    with h5py.File(out_file, "r") as mesh:
-        topology = mesh["Mesh/0/mesh/topology"][:, :]
-        coords = mesh["Mesh/0/mesh/geometry"][:, :]
-    return topology, coords
+    # Stored unsigned: as int64, since numpy 1 makes uint64 + int64 a float
+    topology, cells, x_cell_dofs, cell_dofs = (group[name][:].astype(np.int64)
+                                               for name in ["mesh/topology", "cells", "x_cell_dofs", "cell_dofs"])
+    cells, x_cell_dofs, cell_dofs = cells[:, 0], x_cell_dofs[:, 0], cell_dofs[:, 0]
+    nodes = topology.shape[1]
+    if np.any(np.diff(x_cell_dofs) != 3 * nodes):
+        raise ValueError(f"{group.name} is not a DG1 vector function on a {nodes}-node cell")
+    # A cell's dofs are listed component by component
+    cell_dofs = cell_dofs[x_cell_dofs[:-1, None] + np.arange(3 * nodes)]
+    return cell_dofs.reshape(len(cells), 3, nodes).transpose(0, 2, 1), topology[cells]
+
+
+def dg1_node_dofs(dof_info: dict, num_components: int) -> np.ndarray:
+    """
+    The dofs of each node of a DG1 function written with ``write_checkpoint``, from the ``cells``, ``x_cell_dofs``
+    and ``cell_dofs`` of its step group (as in the ``dof_info`` of :py:func:`create_transformed_matrix`).
+
+    The rows are the cell nodes, cell by cell in the order of the global cell index, so the rows of two DG1 functions
+    on one mesh (e.g. vasp-compute-stress's tensors and MaxPrincipalStrain) are the same nodes. Each row holds the
+    dof of every component (row-major for a tensor). Unlike a reshape of the vector into rows of ``num_components``,
+    this holds whatever order dolfin numbered the dofs in: vasp-compute-stress writes with
+    ``reorder_dofs_serial = False``, which groups a cell's dofs by component instead of by node.
+
+    Args:
+        dof_info (dict): ``cells``, ``x_cell_dofs`` and ``cell_dofs`` of the step group.
+        num_components (int): The value size: 9 for a 3D tensor, 1 for a scalar.
+
+    Returns:
+        np.ndarray: The dofs, shape (cell nodes, num_components).
+    """
+    cells, x_cell_dofs, cell_dofs = (np.asarray(dof_info[name]).astype(np.int64).ravel()
+                                     for name in ["cells", "x_cell_dofs", "cell_dofs"])
+    dofs_per_cell = np.diff(x_cell_dofs)
+    if len(dofs_per_cell) != len(cells) or np.any(dofs_per_cell != dofs_per_cell[0]) \
+            or dofs_per_cell[0] % num_components:
+        raise ValueError(f"Not a DG function with {num_components} components on cells of one type")
+    nodes = dofs_per_cell[0] // num_components
+    order = np.argsort(cells, kind="stable")
+    # A cell's dofs are listed component by component
+    dofs = cell_dofs[x_cell_dofs[:-1][order, None] + np.arange(dofs_per_cell[0])]
+    return dofs.reshape(len(cells), num_components, nodes).transpose(0, 2, 1).reshape(-1, num_components)
+
+
+def wss_vertex_magnitude(vector: np.ndarray, dofs: np.ndarray, vertices: np.ndarray, num_vertices: int) -> np.ndarray:
+    """The magnitude of the WSS at each wall vertex: the mean of the DG1 magnitudes of the vertex's cells there."""
+    magnitude = LA.norm(vector[dofs], axis=-1)
+    total = np.bincount(vertices.ravel(), magnitude.ravel(), minlength=num_vertices)
+    return total / np.bincount(vertices.ravel(), minlength=num_vertices)
 
 
 def get_domain_ids_specified_region(mesh_path: Union[str, Path], fluid_sampling_domain_id: int,
@@ -116,7 +180,9 @@ def get_sampling_constants(df: pd.DataFrame, start_t: float, end_t: float) -> Tu
     Calculate sampling constants from a DataFrame.
 
     Args:
-        df (DataFrame): The input DataFrame.
+        df (DataFrame): The input DataFrame, one column per sample. If its column labels are the sample times, as
+            :py:func:`read_npz_rows` gives them, the sample rate is the inverse of their spacing; otherwise the
+            samples are taken to span ``end_t - start_t``.
         start_t (float): The start time of the data.
         end_t (float): The end time of the data.
 
@@ -129,8 +195,31 @@ def get_sampling_constants(df: pd.DataFrame, start_t: float, end_t: float) -> Tu
     """
     T = end_t - start_t
     nsamples = df.shape[1]
-    fs = nsamples / T
+    if nsamples > 1 and pd.api.types.is_float_dtype(df.columns):
+        times = df.columns.to_numpy()
+        fs = (nsamples - 1) / (times[-1] - times[0])
+    else:
+        fs = nsamples / T
     return T, nsamples, fs
+
+
+def select_steps(times: Sequence[float], start_t: float, end_t: float, stride: int = 1) -> List[int]:
+    """
+    The saved steps that :py:func:`create_transformed_matrix` makes a column of.
+
+    Args:
+        times (Sequence[float]): The time of each saved step, in order.
+        start_t (float): Start of the time window.
+        end_t (float): End of the time window.
+        stride (int): Take every ``stride``-th step of the window, from its first.
+
+    Returns:
+        List[int]: The indices in ``times`` of every ``stride``-th step with ``start_t <= time <= end_t``.
+    """
+    # Saved times carry rounding errors: a step on either end of the window belongs to it
+    tol = 1e-6 * float(np.median(np.diff(times))) if len(times) > 1 else 0.0
+    in_window = [i for i, t in enumerate(times) if start_t - tol <= t <= end_t + tol]
+    return in_window[::stride]
 
 
 def read_npz_files(filepath: Union[str, Path]) -> pd.DataFrame:
@@ -151,36 +240,110 @@ def read_npz_files(filepath: Union[str, Path]) -> pd.DataFrame:
     return df
 
 
+def matrix_times(input_path: Union[str, Path], quantity: str, start_t: float, end_t: float,
+                 stride: int = 1) -> np.ndarray:
+    """The times of the columns of the matrix that :py:func:`create_transformed_matrix` makes with these arguments."""
+    _, time_ts, _ = output_file_lists(Path(input_path) / MATRIX_XDMF_FILES[quantity])
+    return np.asarray(time_ts)[select_steps(time_ts, start_t, end_t, stride)]
+
+
+# The row layout of the stress and strain matrices: the cell nodes of dg1_node_dofs. Caches without it took the rows
+# from a reshape of the vector, which mixed the tensor's components
+TENSOR_LAYOUT = "dg1_cell_nodes"
+
+
+def cache_matches(filepath: Union[str, Path], times: np.ndarray, ids: Optional[np.ndarray] = None,
+                  layout: Optional[str] = None) -> bool:
+    """
+    Whether the npz file ``filepath`` exists and holds a matrix of :py:func:`create_transformed_matrix` that can be
+    used as it is.
+
+    Args:
+        filepath (str or Path): Path to the npz file.
+        times (np.ndarray): The times its columns must have, from :py:func:`matrix_times`.
+        ids (np.ndarray, optional): The nodes its rows must belong to, sorted; not checked if None.
+        layout (str, optional): The row layout it must have been made with (TENSOR_LAYOUT for stress and strain);
+            not checked if None.
+
+    Returns:
+        bool: False if the file is missing, has no ``times`` (made before they were stored, with other steps),
+            has other times or rows, or ends in a column of zeros, which older releases left after the last step or
+            cached after an error.
+    """
+    if not Path(filepath).exists():
+        return False
+    with np.load(filepath) as data:
+        if "times" not in data.files or data["times"].shape != np.shape(times) \
+                or not np.allclose(data["times"], times, rtol=1e-12, atol=0):
+            return False
+        if ids is not None and ("ids" not in data.files or not np.array_equal(data["ids"], ids)):
+            return False
+        if layout is not None and ("layout" not in data.files or str(data["layout"]) != layout):
+            return False
+        component = data["component"]
+        return component.shape[1] == len(times) and bool(np.any(component[:, -1] != 0))
+
+
+def read_npz_rows(filepath: Union[str, Path], node_ids: np.ndarray) -> pd.DataFrame:
+    """
+    Read the rows of the nodes ``node_ids`` from an npz file written by :py:func:`create_transformed_matrix`.
+
+    Args:
+        filepath (str or Path): Path to the npz file.
+        node_ids (np.ndarray): Node IDs to read, which the file's ``ids`` must contain.
+
+    Returns:
+        pd.DataFrame: One row per node, indexed by node ID, with the time of each column as its label.
+    """
+    logging.info(f'--- Reading data from: {filepath}')
+    with np.load(filepath) as data:
+        ids = data["ids"]
+        rows = np.searchsorted(ids, node_ids)
+        if np.any(rows >= len(ids)) or np.any(ids[np.minimum(rows, len(ids) - 1)] != node_ids):
+            raise ValueError(f"{filepath} lacks some of the requested nodes")
+        columns = pd.Index(data["times"], name="Time") if "times" in data.files else None
+        df = pd.DataFrame(data["component"][rows], index=pd.Index(node_ids, name="Ids"), columns=columns)
+    return df
+
+
 def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union[str, Path],
                               mesh_path: Union[str, Path], case_name: str, start_t: float, end_t: float, quantity: str,
                               fluid_domain_id: Union[int, list[int]], solid_domain_id: Union[int, list[int]],
-                              stride: int = 1) -> Tuple[float, Optional[dict[str, np.ndarray]],
-                                                        Optional[dict[str, np.ndarray]]]:
+                              stride: int = 1, ids: Optional[np.ndarray] = None
+                              ) -> Tuple[float, Optional[dict[str, np.ndarray]], Optional[dict[str, np.ndarray]]]:
     """
     Create a transformed matrix from simulation data.
 
     Args:
-        input_path (str or Path): Path to the input simulation data.
+        input_path (str or Path): Path to the input simulation data; for wss, the Hemodynamic_indices folder of
+            vasp-compute-hemo.
         output_folder (str or Path): Path to the output folder where the transformed matrix will be stored.
         mesh_path (str or Path): Path to the input mesh data.
         case_name (str): Name of the simulation case.
         start_t (float): Start time for extracting data.
-        end_t (float): End time for extracting data.
+        end_t (float): End time for extracting data. The matrix has a column for every ``stride``-th saved step
+            with a time in [start_t, end_t], from the first (see :py:func:`select_steps`), and each file stores the
+            times of the columns as ``times``.
         quantity (str): Quantity to extract (e.g., 'd' for displacement, 'v' for velocity).
         fluid_domain_id (int or list): ID of the fluid domain
         solid_domain_id (int or list): ID of the solid domain
         stride (int): Stride for selecting timesteps.
+        ids (np.ndarray, optional): Node IDs to make the matrix for, e.g. a sampling region; sorted and deduplicated
+            first. Row i of each file's ``component`` belongs to node ``ids[i]``, stored as ``ids``. By default:
+            every node of the mesh at ``mesh_path`` for d, v and p, every wall vertex for wss, and every row of the
+            data for mps (the DG1 dofs of MaxPrincipalStrain, as vasp-compute-stress writes it). The wss matrix
+            holds the magnitude of the WSS at each wall vertex of WSS.h5.
+            Not supported for stress and strain, whose rows are the DG1 nodes of a tensor (one per cell corner, in
+            dof order); their files have no ``ids``.
 
     Returns:
-        Tuple[float, dict[str, np.ndarray], dict[str, np.ndarray]]:
-            A tuple containing the time between files, dof_info_dict,
+        Tuple[float, Optional[dict[str, np.ndarray]], Optional[dict[str, np.ndarray]]]:
+            The time between files, and the dof information of the quantity and of its amplitude
+            (MaxPrincipalStrain), both None unless the quantity is stress or strain.
     """
     logging.info(f"--- Creating matrix for case {case_name}...")
     input_path = Path(input_path)
     output_folder = Path(output_folder)
-
-    # Get parameters
-    parameters = read_parameters_from_file(input_path.parent)
 
     # Create output directory if it doesn't exist
     if not output_folder.exists():
@@ -191,20 +354,15 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
 
     # Get node ID's from input mesh. If save_deg=2, you can supply the original mesh to get the data for the
     # corner nodes, or supply a refined mesh to get the data for all nodes (very computationally intensive)
-    if quantity in {"d", "v", "p"}:
-        _, _, all_ids = get_domain_ids(Path(mesh_path), fluid_domain_id, solid_domain_id)
-        ids = all_ids
+    if ids is not None and quantity in {"stress", "strain"}:
+        raise ValueError("A matrix for some nodes only is not supported for stress and strain")
+    if ids is not None:
+        ids = np.unique(ids)  # read_npz_rows and cache_matches rely on sorted ids
+    if ids is None and quantity in {"d", "v", "p"}:
+        _, _, ids = get_domain_ids(Path(mesh_path), fluid_domain_id, solid_domain_id)
 
     # Get name of xdmf file
-    xdmf_files = {
-        'd': 'displacement.xdmf',
-        'v': 'velocity.xdmf',
-        'p': 'pressure.xdmf',
-        'wss': 'WSS.xdmf',
-        'mps': 'MaxPrincipalStrain.xdmf',
-        'strain': 'GreenLagrangeStrain.xdmf',
-        'stress': 'TrueStress.xdmf'
-    }
+    xdmf_files = MATRIX_XDMF_FILES
 
     if quantity in xdmf_files:
         xdmf_path = input_path / xdmf_files[quantity]
@@ -225,6 +383,7 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     # Define a dictionary with format strings for array names
     quantity_to_array = {
         "wss": "WSS/WSS_{}/vector",
+        "mps": "MaxPrincipalStrain/MaxPrincipalStrain_{}/vector",
         "stress": "TrueStress/TrueStress_{}/vector",
         "strain": "GreenLagrangeStrain/GreenLagrangeStrain_{}/vector",
     }
@@ -242,12 +401,12 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     dof_info = [first_data + "/" + name for name in dof_info_name]
 
     # get information about dofs
-    if quantity in {"wss", "stress", "strain"}:
+    if quantity in {"stress", "strain"}:
         dof_info_dict = {name: np.array(vector_data[key][:]) for name, key in zip(dof_info_name, dof_info)}
     else:
         dof_info_dict = None
 
-    if quantity in {"wss", "stress", "strain"}:
+    if quantity in {"stress", "strain"}:
         xdmf_path_amplitude = input_path / xdmf_files["mps"]
         h5_ts_amplitude, _, _ = output_file_lists(xdmf_path_amplitude)
         first_h5_file_amplitude = input_path / h5_ts_amplitude[0]
@@ -265,13 +424,19 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
     format_string = quantity_to_array.get(quantity, 'VisualisationVector/{}')
     array_name = format_string.format(0)
 
-    if quantity in {"wss", "stress", "strain"}:
-        ids = np.arange(len(vector_data[array_name][:]))
+    if quantity == "wss":
+        wss_dofs, wss_vertices = read_wss_wall(vector_data[first_data])
+        num_wall_vertices = len(vector_data[first_data]["mesh/geometry"])
+        if ids is None:
+            ids = np.arange(num_wall_vertices)
+    if ids is None:
+        ids = np.arange(vector_data[array_name].shape[0])
 
     vector_array = vector_data[array_name][:, :]
     if quantity in {"stress", "strain"}:
-        reshaped_num_rows = int((vector_array.shape[0]) / 9)
-        vector_array = vector_array.reshape((reshaped_num_rows, 9))
+        assert dof_info_dict is not None
+        # The dofs of the 9 components of each cell node
+        tensor_dofs = dg1_node_dofs(dof_info_dict, 9)
 
     # For wss/mps/strain, there is no need to get the ids from the mesh file
     # vector_array = vector_array_all[ids, :]
@@ -279,12 +444,16 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
 
     logging.info(f"--- Total number of timesteps: {num_ts}")
 
+    # The steps to make a column of, selected by their saved time: the index of a step doesn't follow from dt
+    # when not every step was saved, nor for wss, stress and strain, which hold the steps vasp-compute-hemo or
+    # vasp-compute-stress processed
+    selected_steps = select_steps(time_ts, start_t, end_t, stride)
+    if not selected_steps:
+        raise ValueError(f"No timesteps of {xdmf_path} between {start_t} and {end_t}")
+
     # Get shape of output data
-    num_rows = vector_array.shape[0]
-    if quantity in {"d", "v", "p"}:
-        num_cols = int((end_t - start_t) / (time_between_files * stride)) - 1
-    elif quantity in {"wss", "stress", "strain"}:
-        num_cols = num_ts - 1
+    num_rows = len(tensor_dofs) if quantity in {"stress", "strain"} else len(ids)
+    num_cols = len(selected_steps)
 
     # Pre-allocate the arrays for the formatted data
     if quantity in {"v", "d"}:
@@ -297,26 +466,9 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
 
     # Initialize variables
     tol = 1e-8  # temporal spacing tolerance
-    idx_zeroed = 0  # Output index for formatted data
     h5_file_prev = None
 
-    # Set start and stop timesteps
-    if parameters is not None:
-        dt = parameters["dt"]
-        start = round(start_t / dt)
-        stop = round(end_t / dt) - 2
-    else:
-        start = 0
-        stop = num_ts
-    # In case of post-processed data, start-t and end-t are depend on how the user run `create_hdf5.py`
-    # Therefore, we need to set start and stop based on the number of timesteps in the h5 files
-    if quantity in {"wss", "stress", "strain"}:
-        start = 0
-        stop = num_ts - 1
-
-    # Initialize tqdm with the total number of iterations
-    progress_bar = tqdm(total=stop - start, desc="--- Transferring timestep", unit="step")
-    for i in range(start, stop):
+    for idx_zeroed, i in enumerate(tqdm(selected_steps, desc="--- Transferring timestep", unit="step")):
         time_file = time_ts[i]
 
         # Check if the spacing between files is not equal to the intended timestep
@@ -331,45 +483,32 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
             vector_data = h5py.File(h5_file, 'r')
 
         h5_file_prev = h5_file
-        # If the timestep falls within the desired timeframe and has the correct stride
-        if start_t <= time_file <= end_t and i % stride == 0:
-            # Open Vector Array from h5 file
-            array_name = format_string.format(index_ts[i])
-            vector_array_full = vector_data[array_name][:, :]
 
-            try:
-                # Get required data depending on whether pressure, displacement, or velocity
-                if quantity in {"p", "wss", "mps"}:
-                    quantity_magnitude[:, idx_zeroed] = vector_array_full[ids, 0]
-                elif quantity in {"stress", "strain"}:
-                    # NOTE: here vector array is just one-d array and that's why we need to reshape it
-                    # h5 file is strcutured in a different way than the other quantities
-                    vector_array = vector_array_full[ids, :]
-                    vector_array = vector_array.reshape((reshaped_num_rows, 9))
-                    quantity_11[:, idx_zeroed] = vector_array[:, 0]
-                    quantity_12[:, idx_zeroed] = vector_array[:, 1]
-                    quantity_22[:, idx_zeroed] = vector_array[:, 4]
-                    quantity_23[:, idx_zeroed] = vector_array[:, 5]
-                    quantity_33[:, idx_zeroed] = vector_array[:, 8]
-                    quantity_31[:, idx_zeroed] = vector_array[:, 6]
-                else:
-                    vector_array = vector_array_full[ids, :]
-                    quantity_x[:, idx_zeroed] = vector_array[:, 0]
-                    quantity_y[:, idx_zeroed] = vector_array[:, 1]
-                    quantity_z[:, idx_zeroed] = vector_array[:, 2]
-                    quantity_magnitude[:, idx_zeroed] = LA.norm(vector_array, axis=1)
+        # Open Vector Array from h5 file
+        array_name = format_string.format(index_ts[i])
+        vector_array_full = vector_data[array_name][:, :]
 
-            except Exception as e:
-                logging.error(f"ERROR: An unexpected error occurred - {e}")
-                break
-
-            # Update the information in the progress bar
-            progress_bar.set_postfix({"Timestep": index_ts[i], "Time": time_ts[i], "File": h5_ts[i]})
-            idx_zeroed += 1  # Move to the next index of the output h5 file
-
-        progress_bar.update()
-
-    progress_bar.close()
+        # Get required data depending on whether pressure, displacement, or velocity
+        if quantity == "wss":
+            quantity_magnitude[:, idx_zeroed] = wss_vertex_magnitude(vector_array_full[:, 0], wss_dofs, wss_vertices,
+                                                                     num_wall_vertices)[ids]
+        elif quantity in {"p", "mps"}:
+            quantity_magnitude[:, idx_zeroed] = vector_array_full[ids, 0]
+        elif quantity in {"stress", "strain"}:
+            # The tensor at each cell node, row-major
+            vector_array = vector_array_full[:, 0][tensor_dofs]
+            quantity_11[:, idx_zeroed] = vector_array[:, 0]
+            quantity_12[:, idx_zeroed] = vector_array[:, 1]
+            quantity_22[:, idx_zeroed] = vector_array[:, 4]
+            quantity_23[:, idx_zeroed] = vector_array[:, 5]
+            quantity_33[:, idx_zeroed] = vector_array[:, 8]
+            quantity_31[:, idx_zeroed] = vector_array[:, 6]
+        else:
+            vector_array = vector_array_full[ids, :]
+            quantity_x[:, idx_zeroed] = vector_array[:, 0]
+            quantity_y[:, idx_zeroed] = vector_array[:, 1]
+            quantity_z[:, idx_zeroed] = vector_array[:, 2]
+            quantity_magnitude[:, idx_zeroed] = LA.norm(vector_array, axis=1)
 
     vector_data.close()
     logging.info("--- Finished reading h5 files")
@@ -392,11 +531,14 @@ def create_transformed_matrix(input_path: Union[str, Path], output_folder: Union
         if output_path.exists():
             output_path.unlink()
 
-        # Store output in npz file
-        if quantity in {"v", "d", "strain", "stress"}:
-            np.savez_compressed(output_path, component=formatted_data[i])
+        # Store output in npz file, with the node of each row and the time of each column
+        times = np.asarray(time_ts)[selected_steps]
+        if quantity in {"strain", "stress"}:
+            np.savez(output_path, component=formatted_data[i], times=times, layout=TENSOR_LAYOUT)
+        elif quantity in {"v", "d"}:
+            np.savez(output_path, component=formatted_data[i], ids=ids, times=times)
         else:
-            np.savez_compressed(output_path, component=quantity_magnitude)
+            np.savez(output_path, component=quantity_magnitude, ids=ids, times=times)
 
     # save dof_info_dict in case of strain
     if quantity in {"stress", "strain"}:
@@ -591,7 +733,7 @@ def create_xdmf_file(num_ts: int, time_between_files: float, start_t: float, n_e
         xdmf_file.write(lines)
 
 
-def create_checkpoint_xdmf_file(num_ts: int, time_between_files: float, start_t: float, n_elements: int,
+def create_checkpoint_xdmf_file(num_ts: int, time_between_files: float, start_t: float, n_cells: int,
                                 n_nodes: int, att_type: str, viz_type: str, output_folder: Path) -> None:
     """
     Create an XDMF file for a time series visualization.
@@ -601,7 +743,8 @@ def create_checkpoint_xdmf_file(num_ts: int, time_between_files: float, start_t:
         num_ts (int): Number of time steps.
         time_between_files (float): Time interval between files.
         start_t (float): Starting time.
-        n_elements (int): Number of elements.
+        n_cells (int): Number of cells the function is on: those of its dof map (``cells``), not the mesh's, which
+            for save_deg 2 is the refined mesh, with 8 cells for each.
         n_nodes (int): Number of nodes.
         att_type (str): Type of attribute - "Scalar", "Vector", or "Tensor".
         viz_type (str): Visualization type.
@@ -628,7 +771,7 @@ def create_checkpoint_xdmf_file(num_ts: int, time_between_files: float, start_t:
 
     # Create strings
     num_dof_per_cell = 4
-    num_tetrachedra = int(n_elements / 8)
+    num_tetrachedra = n_cells
     total_num_dof = num_tetrachedra * num_dof_per_cell * n_dim
     num_x_cell_dof = num_tetrachedra + 1
     total_num_dof_str = str(total_num_dof)

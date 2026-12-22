@@ -34,6 +34,8 @@ vaspx-compute-hemo = "vasp.postprocessing.postprocessing_fenicsx.compute_hemodyn
 vasp-create-spectrograms-chromagrams = "vasp.postprocessing.postprocessing_h5py.create_spectrograms_chromagrams:main"
 vasp-create-spectrum = "vasp.postprocessing.postprocessing_h5py.create_spectrum:main"
 vasp-create-hi-pass-viz = "vasp.postprocessing.postprocessing_h5py.create_hi_pass_viz:main"
+vaspx-create-spectrum = "vasp.postprocessing.postprocessing_h5py.vtkhdf_spectra:main_spectrum"
+vaspx-create-spectrograms-chromagrams = "vasp.postprocessing.postprocessing_h5py.vtkhdf_spectra:main_spectrograms"
 vaspx-create-separate-domain-viz = "vasp.postprocessing.postprocessing_fenicsx.create_separate_domain_visualization:main"
 vaspx-compute-stress = "vasp.postprocessing.postprocessing_fenicsx.compute_stress_strain:main"
 vaspx-convert-mesh = "vasp.preprocessing.convert_mesh:main"
@@ -44,7 +46,7 @@ test = ["flake8", 'mypy', "pytest", "pytest-cov", "pytest-xdist"]
 docs = ["jupyter-book<2"]
 
 # The FEniCSx (vaspx-*) tools; dolfinx itself comes from conda-forge, docker or a source build
-fenicsx = ["fenicsx-compat>=0.8", "io4dolfinx>=2.4", "scifem", "h5py", "scipy"]
+fenicsx = ["fenicsx-compat>=0.8", "io4dolfinx>=2.4", "scifem", "h5py", "scipy", "pandas", "tqdm", "matplotlib"]
 
 [tool.setuptools.package-data]
 # Fourier coefficients of the inflow and pressure waveforms, read by aneurysm.py and offset_stenosis.py
